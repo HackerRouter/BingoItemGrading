@@ -13,7 +13,7 @@ from bingo_grading.case.context.model import _registry_entries
 from bingo_grading.sources import actions
 from bingo_grading.stats.model import WorldStatStore
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _registry(tmp_path: Path, items: list[str]) -> Path:

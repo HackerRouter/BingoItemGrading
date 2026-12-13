@@ -15,7 +15,7 @@ from bingo_grading.plan import solve
 from bingo_grading.plan.whole import whole_choice
 from bingo_grading.sources import actions
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 INDEX = ROOT / "build" / "26.3" / "source_index.jsonl"
 

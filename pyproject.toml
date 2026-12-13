@@ -14,14 +14,55 @@ grading = "bingo_grading.cli:main"
 bg = "bingo_grading.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-xdist>=3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.mutmut]
+# 变异测试只跑核心纯逻辑模块：它们没有数据依赖、测试快，存活变异才有诊断价值。
+# 用法见 docs/planning/todo.md §5.1。
+#
+# 坑（2026-12-13 实测）：
+# - 必须用 `mutmut.exe`（控制台脚本），不能用 `python -m mutmut`：后者在 Windows 下
+#   ProcessPoolExecutor 无法 pickle `__main__` 里的 initializer，报
+#   `Can't get attribute '_init_mutant_generation_worker'`。
+# - `source_paths` 要指向**包目录**（整个 `src/bingo_grading`），只写单个文件会让
+#   mutants/ 里缺 `__init__.py`，包退化成 namespace package，导入失败。
+#   用 `only_mutate` 限定真正变异的文件。
+source_paths = ["src/bingo_grading"]
+only_mutate = [
+    "src/bingo_grading/units.py",
+    "src/bingo_grading/plan/supply.py",
+]
+# 只跑快速层，避免每条变异都去构建动作图。
+pytest_add_cli_args = ["-q", "-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/contract/test_units.py",
+    "tests/solving/test_plan_engine.py",
+    "tests/solving/test_supply_edges.py",
+    "tests/solving/test_solve.py",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# `slow`：真实动作图上的整图求解（单条 10 秒以上）。日常回归默认跳过，
-# 需要验证子图优化与全图一致时用 `pytest -m slow`。
-markers = ["slow: 真实大图求解，默认不跑"]
-addopts = "-m 'not slow'"
+# `slow`：真实动作图上的整图求解（单条 10 秒以上）。`slow` 用例都带 skipif，
+# 因此也都是 `integration` 的子集。
+# `integration`：凡是有 skipif 的用例——依赖 data/、build/ 或外部工具，现场构建
+# 动作图，单条 1–30 秒。两者都由 `tests/conftest.py` 或装饰器自动标记。
+#
+# 默认只跑快速层（改功能时的反馈回路，约 4 秒）；完整回归用
+# `pytest -m integration`（串行约 3.5 分钟，加 `-n 8` 约 1 分钟）。
+# 领域 marker 由 `tests/conftest.py` 按目录自动打，可直接 `pytest -m solving`。
+markers = [
+    "slow: 真实大图求解，默认不跑",
+    "integration: 依赖真实数据或外部工具，现场构建动作图",
+    "contract: 登记表、常量与文档契约",
+    "parsing: 上游产物解析与导入",
+    "sources: 来源与动作图构建",
+    "solving: 求解、评分与组合需求",
+    "render: 直方图、路径图等输出渲染",
+    "infra: 路径解析、配置与同步校验",
+    "invariants: 全库不变量（同一批数据上永远该成立的性质）",
+]
+addopts = "-m 'not slow and not integration'"

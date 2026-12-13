@@ -19,7 +19,7 @@ from bingo_grading.plan import (
 )
 from bingo_grading.plan.explain import rank_paths, render
 
-SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "stats" / "26.3"
+SNAPSHOT = Path(__file__).resolve().parents[2] / "data" / "stats" / "26.3"
 
 pytestmark = pytest.mark.skipif(
     not SNAPSHOT.exists(), reason=f"缺少统计快照 {SNAPSHOT}"

@@ -19,7 +19,7 @@ from bingo_grading.case.sources import ActionBundle, structure_block
 from bingo_grading.case.sources.exposure import mine_surface
 from bingo_grading.sources import actions
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 
 pytestmark = pytest.mark.skipif(

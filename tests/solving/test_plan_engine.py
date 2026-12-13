@@ -18,6 +18,7 @@ from bingo_grading.plan import (
     Curve,
     Requirement,
     Segment,
+    SupplyError,
     build_schedule,
     merge,
     merge_race,
@@ -63,7 +64,7 @@ def test_compose_applies_ratio_and_fixed_cost() -> None:
 
 
 def test_curve_rejects_non_positive_capacity() -> None:
-    with pytest.raises(Exception):
+    with pytest.raises(SupplyError, match="容量"):
         Segment("a", 1.0, 0.0)
 
 
@@ -120,7 +121,7 @@ def test_compose_thins_cv_by_yield() -> None:
 
 
 def test_segment_rejects_negative_cv() -> None:
-    with pytest.raises(Exception):
+    with pytest.raises(SupplyError, match="相对标准差"):
         Segment("a", 1.0, 1.0, cv=-0.1)
 
 

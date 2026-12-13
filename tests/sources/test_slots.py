@@ -10,8 +10,7 @@ from bingo_grading.slots.report import item_slots, report
 from bingo_grading.sources.constants import SOURCE_TYPES
 from bingo_grading.sources.index import build as build_sources
 
-from .support import redstone_graph
-from .test_recipes import probabilities, routes
+from ..support import probabilities, redstone_graph, routes
 
 
 def test_every_source_type_has_a_reported_obtain_method() -> None:

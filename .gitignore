@@ -5,6 +5,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
+# 变异测试产物（`mutmut run` 生成，见 docs/planning/todo.md §5.1）。
+/mutants/
+.mutmut-cache
+
 # 本地上游目录配置（模板见 `config.example.yml`）。
 /config.yml
 

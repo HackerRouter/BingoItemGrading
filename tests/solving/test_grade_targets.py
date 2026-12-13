@@ -11,7 +11,7 @@ from bingo_grading.case.context import CaseContext
 from bingo_grading.cli.grade_table import _whole_items
 from bingo_grading.sources import index as source_index
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 
 

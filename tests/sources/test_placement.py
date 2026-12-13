@@ -6,7 +6,7 @@ from bingo_grading.sources import routes as route_module
 from bingo_grading.sources.knowledge import RouteRules, StructureMaps
 from bingo_grading.sources.placement import PlacementIndex
 
-from .support import graph_of, rule
+from ..support import graph_of, rule
 
 MAPS = StructureMaps(
     loot_prefixes=(),

@@ -14,7 +14,7 @@ import pytest
 
 from bingo_grading.plan.actions import ACTION_PREFIXES, Action, ActionError
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src" / "bingo_grading"
 
 # `action_id="loot:..."` / `action_id=f"loot:..."` 里冒号前的那一段。

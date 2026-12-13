@@ -50,13 +50,24 @@ pip install -e ".[dev]"
 
 ### 测试
 
+测试分两层。改功能时的反馈回路只跑快速层（不读 `data/`、`build/`）：
+
 ```bash
-pytest                            # 日常回归：约 40 秒，跳过真实大图求解
-pytest -m slow                    # 只跑真实大图上的整图/子图一致性（约 23 秒）
-pytest -m "slow or not slow"      # 全量：约 66 秒
+pytest                        # 快速层：约 4 秒，414 条
+pytest -m integration -n 8    # 完整层：约 65 秒（串行约 3.5 分钟）
+pytest -o addopts=""          # 两层全跑
+pytest -m solving             # 按领域筛选（可与上面组合）
 ```
 
-`slow` 标记的两条用例要在落盘动作图（`build/26.3/actions.jsonl`）上做整图求解，单条 10 秒以上；它们验的是「子图优化与全图结果一致」，改动求解器或子图构造时才需要跑。
+`integration` 是自动标记：凡是带 `skipif` 的用例都依赖真实数据或外部工具，
+需要现场构建动作图，单条 1–30 秒。`slow` 的用例也在其中。日常改核心逻辑
+（求解器、供给曲线、评分）时先跑快速层，改到数据通路再跑完整层。
+
+领域按目录划分，marker 由 `tests/conftest.py` 按目录名自动打：
+`contract`（登记表与常量）、`parsing`（上游产物解析）、`sources`（来源与动作图）、
+`solving`（求解与评分）、`render`（直方图与路径图）、`infra`（路径与配置）、
+`invariants`（全库不变量）。新测试放进对应目录即可，`tests/test_domains.py`
+会检查根目录没有游离文件、领域目录不为空。
 
 需要 Python 3.11+。
 

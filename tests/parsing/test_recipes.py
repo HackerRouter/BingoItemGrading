@@ -4,31 +4,8 @@ from __future__ import annotations
 
 from bingo_grading.recipes.expand import build_index, direct_sources, expand
 from bingo_grading.sources.index import build as build_sources
-from bingo_grading.sources.knowledge import Probabilities, Probability, RouteRules
 
-from .support import redstone_graph
-
-
-def routes() -> RouteRules:
-    return RouteRules(
-        underground_blocks=frozenset({"minecraft:redstone_ore", "minecraft:iron_ore"}),
-        underground_structure_prefixes=("minecraft:chests/simple_dungeon",),
-        dimension_keywords=(("the_nether", ("minecraft:chests/bastion",)),),
-    )
-
-
-def probabilities() -> Probabilities:
-    return Probabilities(
-        table={
-            ("minecraft:stick", "block_drop", "minecraft:oak_leaves"): Probability(
-                item="minecraft:stick",
-                source_type="block_drop",
-                subject="minecraft:oak_leaves",
-                probability=0.05,
-                basis="测试",
-            )
-        }
-    )
+from ..support import probabilities, redstone_graph, routes
 
 
 def test_build_skips_recipes() -> None:

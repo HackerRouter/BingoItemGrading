@@ -85,18 +85,27 @@ class UnitError(ValueError):
 
 
 def tier_of(cost: float) -> int:
-    """代价落在第几档。超出最后一档时返回最高档。"""
+    """**已短路：恒返回 -1**（2026-12-13）。
+
+    档位边界（`TIER_BOUNDS`）缺乏可靠依据，输出档位会让读者把它当成
+    「已验证的难度分级」而误判。在档位算法重定并重新标定锚点之前，
+    一律返回 -1 表示「未定档」；成本数值本身（`cost` / `whole_cost_tu`）
+    与分数（`score_from_cost`，按连续成本算）不受影响。
+
+    仍保留负数校验与 `UnitError`，避免调用侧把「输入非法」和
+    「档位未定」混为一谈。
+    """
     if cost < 0:
         raise UnitError(f"代价不能为负：{cost}")
-    for index, (_, high) in enumerate(TIER_BOUNDS):
-        if cost < high:
-            return index + 1
-    return len(TIER_BOUNDS)
+    return -1
 
 
 def tier_representative(cost: float) -> float:
-    """代价所在档位的代表值。"""
-    return TIER_REPRESENTATIVE[tier_of(cost)]
+    """代价所在档位的代表值。档位已短路为 -1，此时返回 NaN。"""
+    tier = tier_of(cost)
+    if tier < 0:
+        return math.nan
+    return TIER_REPRESENTATIVE[tier]
 
 
 def free_coverage(name: str) -> float:

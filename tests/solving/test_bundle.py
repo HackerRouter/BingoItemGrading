@@ -14,7 +14,7 @@ from bingo_grading.case.context import CaseContext
 from bingo_grading.plan import solve
 from bingo_grading.sources import actions
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 INDEX = ROOT / "build" / "26.3" / "source_index.jsonl"
 
@@ -29,21 +29,28 @@ def ctx() -> CaseContext:
     return CaseContext.load(SNAPSHOT)
 
 
-def _bundle_of(ctx: CaseContext, items: list[str]) -> tuple[object, float]:
-    built = None
-    for item in items:
-        one = actions.build(ctx, item)
-        if built is None:
-            built = one
-            continue
-        for action in one.bundle.actions:
-            built.emit(action)
+def _bundle_of(
+    ctx: CaseContext, items: list[str], *, with_separate: bool = True
+) -> tuple[object, float]:
+    """构建这批物品的并集图，返回 (组合方案, 逐件分开买的总价)。
+
+    `extra_targets` 一次把多个目标展开成同一张图，等价于逐件 `build` 再把动作
+    `emit` 进同一个 bundle，但少展开一遍共享前置（快约 1.5 秒/组）。
+    只验证覆盖时传 `with_separate=False`，省掉一遍逐件求解。
+    """
+    built = actions.build(ctx, items[0], extra_targets=items[1:])
     aset = built.actionset()
-    bundle = grade.best_bundle(aset, solve(aset, items[0], 1.0).curves, {item: 1.0 for item in items})
+    solved_first = solve(aset, items[0], 1.0)
+    bundle = grade.best_bundle(
+        aset, solved_first.curves, {item: 1.0 for item in items}
+    )
+    if not with_separate:
+        return bundle, 0.0
     separate = 0.0
-    for item in items:
-        solved = solve(aset, item, 1.0)
-        cost, _, _, _ = grade.best_whole_cost(aset, solved.curves, item, 1.0)
+    for index, item in enumerate(items):
+        # 第一件的曲线上面已经解过，直接复用，不再重解。
+        curves = solved_first.curves if index == 0 else solve(aset, item, 1.0).curves
+        cost, _, _, _ = grade.best_whole_cost(aset, curves, item, 1.0)
         separate += cost or 0.0
     return bundle, separate
 
@@ -79,6 +86,6 @@ def test_bundle_never_costs_more_than_separate(ctx: CaseContext) -> None:
 def test_bundle_covers_every_target(ctx: CaseContext) -> None:
     """方案必须覆盖清单里的每一件，不能漏。"""
     items = ["minecraft:diamond", "minecraft:bucket"]
-    bundle, _ = _bundle_of(ctx, items)
+    bundle, _ = _bundle_of(ctx, items, with_separate=False)
     covered = {item for step in bundle.steps for item in step.covers}
     assert covered == set(items), covered

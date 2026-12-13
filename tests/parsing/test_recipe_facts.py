@@ -12,7 +12,7 @@ import pytest
 from bingo_grading import paths
 from bingo_grading.case.context import CaseContext
 
-SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "stats" / "26.3"
+SNAPSHOT = Path(__file__).resolve().parents[2] / "data" / "stats" / "26.3"
 FACTS = paths.recipe_facts("26.3").path
 
 pytestmark = pytest.mark.skipif(

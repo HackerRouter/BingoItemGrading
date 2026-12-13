@@ -3,6 +3,31 @@
 from __future__ import annotations
 
 from bingo_grading.sources.graph import Graph, Rule
+from bingo_grading.sources.knowledge import Probabilities, Probability, RouteRules
+
+
+def routes() -> RouteRules:
+    """红石测试图用的路线规则：地下矿石、地牢箱子、下界堡垒。"""
+    return RouteRules(
+        underground_blocks=frozenset({"minecraft:redstone_ore", "minecraft:iron_ore"}),
+        underground_structure_prefixes=("minecraft:chests/simple_dungeon",),
+        dimension_keywords=(("the_nether", ("minecraft:chests/bastion",)),),
+    )
+
+
+def probabilities() -> Probabilities:
+    """红石测试图用的一条掉落概率：树叶掉木棍。"""
+    return Probabilities(
+        table={
+            ("minecraft:stick", "block_drop", "minecraft:oak_leaves"): Probability(
+                item="minecraft:stick",
+                source_type="block_drop",
+                subject="minecraft:oak_leaves",
+                probability=0.05,
+                basis="测试",
+            )
+        }
+    )
 
 
 def rule(

@@ -8,7 +8,7 @@ from bingo_grading.sources.classify import classify, subject_of
 from bingo_grading.sources.closure import expand
 from bingo_grading.sources.knowledge import RouteRules
 
-from .support import redstone_graph, rule
+from ..support import redstone_graph, rule
 
 
 def test_classify_loot_by_table_prefix() -> None:
@@ -109,7 +109,7 @@ def test_closure_ignores_unreachable_cycles_but_reports() -> None:
         rule("a", "block:minecraft:a", ("table:minecraft:t",), family="bridge/table", kind="holds"),
         rule("b", "table:minecraft:t", ("block:minecraft:a",), family="bridge/table", kind="holds"),
     ]
-    from .support import graph_of
+    from ..support import graph_of
 
     graph = graph_of(rules)
     closure = expand(graph, ("block:minecraft:a",))
@@ -131,8 +131,7 @@ def test_routes_underground_and_other_dimension() -> None:
 
 def test_craft_only_items_are_counted_separately_from_filtered_ones() -> None:
     """图里有节点但没产出来源行：纯配方属正常，其它家族才是缺口。"""
-    from .support import graph_of
-    from .test_recipes import probabilities, routes as route_rules
+    from ..support import graph_of, probabilities, routes as route_rules
 
     graph = graph_of(
         [
@@ -148,8 +147,7 @@ def test_craft_only_items_are_counted_separately_from_filtered_ones() -> None:
 
 
 def test_index_header_exposes_coverage_gap(tmp_path) -> None:
-    from .support import graph_of
-    from .test_recipes import probabilities, routes as route_rules
+    from ..support import graph_of, probabilities, routes as route_rules
 
     graph = graph_of(
         [

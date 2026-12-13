@@ -13,7 +13,7 @@ from bingo_grading.stats.model import WorldStat
 from bingo_grading.stats.resolver import StatQuery, StatResolver, require_value
 from bingo_grading.stats.store import load
 
-from . import fixture_stats
+from .. import fixture_stats
 
 PACK = fixture_stats.PACK
 
