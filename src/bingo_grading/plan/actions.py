@@ -97,6 +97,11 @@ ACTION_KINDS: tuple[ActionKind, ...] = (
         "打一次 creaking heart 的守护者才掉树脂，事件不可分割。",
     ),
     ActionKind(
+        "enchant",
+        True,
+        "附一次魔是一次不可分割的操作（放工具、放青金石、点选），不能按件拆。",
+    ),
+    ActionKind(
         "sniffer",
         True,
         "孵化嗅探兽蛋并养到成年是一次事件。",

@@ -265,6 +265,67 @@ def run(tmp_path: Path) -> Path:
         },
     )
 
+    # 三维群系方块密度（主口径 in-situ）：给下游提供群系纵段轮廓 `biome_profile`
+    write(
+        path,
+        "biome-block-density.json",
+        {},
+        extra={"resultFiles": {DIM: "biome-block-density.overworld.json"}},
+    )
+    write(
+        path,
+        "biome-block-density.overworld.json",
+        {
+            DIM: {
+                "biomeBasis": "in-situ",
+                "chunks": 4000,
+                "biomes": [
+                    {
+                        "id": "minecraft:lush_caves",
+                        "chunkEquivalent": 120.0,
+                        "volumeFraction": 0.06,
+                        "chunks": 400,
+                        "reliable": True,
+                        "blocks": {
+                            "minecraft:stone": 12000,
+                            "minecraft:clay": 600,
+                        },
+                        "sections": [
+                            {
+                                "y": -48, "yRange": [-48, -33], "blocks": 1000,
+                                "items": {"minecraft:stone": 500},
+                            },
+                            {
+                                "y": -32, "yRange": [-32, -17], "blocks": 3000,
+                                "items": {"minecraft:stone": 1500, "minecraft:clay": 600},
+                            },
+                        ],
+                    },
+                    {
+                        "id": "minecraft:plains",
+                        "chunkEquivalent": 900.0,
+                        "volumeFraction": 0.4,
+                        "chunks": 3000,
+                        "reliable": True,
+                        "blocks": {
+                            "minecraft:stone": 9000,
+                            "minecraft:chorus_plant": 7,
+                        },
+                        "sections": [
+                            {
+                                "y": 48, "yRange": [48, 63], "blocks": 9000,
+                                "items": {
+                                    "minecraft:stone": 9000,
+                                    "minecraft:chorus_plant": 7,
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }
+        },
+    )
+
     write(
         path,
         "structure-spacing.json",
@@ -445,6 +506,7 @@ def test_imports_all_measured_types(run: Path) -> None:
         "spawn_distribution",
         "mob_density",
         "biome_patch",
+        "biome_profile",
     }
 
 
@@ -493,13 +555,16 @@ def test_ore_density_is_biome_level_without_exposure(run: Path) -> None:
 
 
 def test_block_density_from_bulk(run: Path) -> None:
-    """非矿石方块走 bulk 类，落成 block_density。"""
+    """群系级 block_density 由 biome-block-density 统一提供，替换 ore-stats bulk 旧行。"""
     result = worldgen.import_run(run, PACK)
     rows = {(row.biome, row.subject): row for row in rows_of(result, "block_density")}
     plains = rows[("minecraft:plains", "minecraft:chorus_plant")]
-    assert plains.value["per_chunk_density"] == 0.0075
+    assert plains.value["per_chunk_density"] == pytest.approx(7 / 900.0, abs=1e-6)
+    assert plains.value["total_blocks"] == 7
     assert plains.value["reliable"] is True
-    assert plains.confidence != "low"
+    assert plains.value["biome_basis"] == "in-situ"
+    # 旧 ore-stats bulk 行（major 来源是 ore-stats.json）被替换为 biome-block-density 的行
+    assert "biome-block-density" in plains.provenance
 
 
 def test_biome_patch_maps_open_surface_share(run: Path) -> None:
@@ -526,6 +591,51 @@ def test_autocorr_tier_from_variance() -> None:
     assert worldgen._autocorr_tier(0.5) == "high"
     assert worldgen._autocorr_tier(1.0) == "medium"
     assert worldgen._autocorr_tier(4.0) == "low"
+
+
+def test_biome_profile_weighted_mean_y(run: Path) -> None:
+    """群系纵段轮廓：mean_y 按段可挖固体数加权，供地下群系算打洞深度。"""
+    result = worldgen.import_run(run, PACK)
+    rows = {row.biome: row for row in rows_of(result, "biome_profile")}
+    caves = rows["minecraft:lush_caves"]
+    assert caves.scope_level == "biome"
+    assert caves.value["mean_y"] == pytest.approx((-40.5 * 1000 - 24.5 * 3000) / 4000)
+    assert caves.value["min_y"] == -48
+    assert caves.value["max_y"] == -17
+    assert caves.value["biome_basis"] == "in-situ"
+    assert caves.value["sections"]["-32"] == {"y_range": [-32, -17], "blocks": 3000}
+
+    # median_y 按累计 blocks 跨过一半时所在段的中点
+    assert caves.value["median_y"] == pytest.approx(-24.5)
+
+    plains = rows["minecraft:plains"]
+    assert plains.value["mean_y"] == pytest.approx(55.5)
+    assert plains.value["median_y"] == pytest.approx(55.5)
+
+
+def test_biome_block_density_converts_counts_to_per_chunk(run: Path) -> None:
+    """群系级方块密度：per_chunk = count / chunkEquivalent，by_section 同分母。"""
+    result = worldgen.import_run(run, PACK)
+    rows = {
+        (row.biome, row.subject): row
+        for row in rows_of(result, "block_density")
+        if row.scope_level == "biome"
+    }
+    clay = rows[("minecraft:lush_caves", "minecraft:clay")]
+    assert clay.dimension == DIM
+    assert clay.value["per_chunk_density"] == pytest.approx(600 / 120.0)
+    assert clay.value["equivalent_chunks"] == 120.0
+    assert clay.value["total_blocks"] == 600
+    assert clay.value["biome_basis"] == "in-situ"
+    assert clay.value["by_section"]["-32"] == {
+        "y_range": [-32, -17],
+        "count": 600,
+        "per_chunk": pytest.approx(600 / 120.0),
+    }
+    stone_plains = rows[("minecraft:plains", "minecraft:stone")]
+    assert stone_plains.value["per_chunk_density"] == pytest.approx(10.0)
+    # 非零计数才落行：lush_caves 里没有的 stone 之外的方块不产生零值行
+    assert ("minecraft:plains", "minecraft:clay") not in rows
 
 
 def test_structure_uses_measured_distance(run: Path) -> None:
@@ -782,7 +892,9 @@ def test_block_histogram_becomes_block_density(run: Path) -> None:
     rows = [
         row
         for row in result.rows
-        if row.stat_type == "block_density" and row.subject == "minecraft:clay"
+        if row.stat_type == "block_density"
+        and row.scope_level == "dimension"
+        and row.subject == "minecraft:clay"
     ]
     assert len(rows) == 1
     assert rows[0].value["per_chunk_density"] == 10.0

@@ -264,6 +264,16 @@ def tool_for(block: str, *, pack: str | None = None) -> str | None:
     return load(pack).tool_for(block)
 
 
+# 战利品表里的 `tool:` 节点有时是**工具类别**（`minecraft:axe` / `minecraft:hoe`），
+# 不是物品 id；拿它直接当物品会指向不存在的 `minecraft:axe`。
+TOOL_CLASSES = frozenset({"axe", "hoe", "pickaxe", "shovel"})
+
+
+def tool_item(tool_class: str, material: str = "wood") -> str:
+    """工具类别 → 具体物品（默认木制，保证能从原木自举）。"""
+    return _tool_item(material, tool_class)
+
+
 def _default_pack() -> str:
     """默认数据包：`data/upstream/` 下的包目录（通常只有一个）。"""
     root = paths.UPSTREAM_ROOT

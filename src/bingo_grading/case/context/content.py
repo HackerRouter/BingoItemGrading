@@ -228,15 +228,15 @@ class ContentMixin:
         其他结构），结果会偏高。调用方应在 `assumptions` 中标明这一点。
         """
         dimension = dimension or self.dimension
-        density_row = None
-        for row in self.store.rows.values():
-            if (
-                row.stat_type == "block_density"
-                and row.subject == block
-                and row.dimension == dimension
-            ):
-                density_row = row
-                break
+        rows = [
+            row
+            for row in self.store.of("block_density", block)
+            if row.dimension == dimension
+        ]
+        # 「全图总量 ÷ 结构数」必须用维度级行；群系级行的分母是该群系，
+        # 拿它除结构数会把「某个群系里的量」当成全图总量。
+        scoped = [row for row in rows if not row.biome] or rows
+        density_row = scoped[0] if scoped else None
         if density_row is None:
             return None
 

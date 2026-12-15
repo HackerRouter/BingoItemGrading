@@ -227,6 +227,37 @@ def shaft_cost(
     return depth * swath * break_seconds / SECONDS_PER_TU
 
 
+def descend_cost(
+    depth: float,
+    *,
+    surface_y: int | None = None,
+    block: str = "stone",
+    deep_block: str = "deepslate",
+) -> float:
+    """从地表下潜 `depth` 格：竖井开挖，按岩层分段算。
+
+    地下结构不能「瞬间到达」：`ctx.travel` 只算跑图时间，不含往下挖。
+    地牢、矿道、地下群系这类要从地表竖下去的地方都要加这一段。
+
+    **穿过 y=0 之后围岩是深板岩**（硬度 3.0 对石头 1.5），挖一格的耗时翻倍。
+    不分段会把古代城市（y=-51 要走 51 格深板岩）算成跟浅层结构一样便宜。
+    口径统一走 `mining.shaft_cost`（含截面）；案例层不重写公式。
+    """
+    top = surface_y_for() if surface_y is None else surface_y
+    bottom = float(top) - abs(depth)
+    if bottom >= 0:
+        return shaft_cost(
+            top, int(bottom), break_seconds=mining_facts.break_seconds(block, material=UNDERGROUND_MINING_MATERIAL)
+        )
+    total = shaft_cost(
+        top, 0, break_seconds=mining_facts.break_seconds(block, material=UNDERGROUND_MINING_MATERIAL)
+    )
+    total += shaft_cost(
+        0, int(bottom), break_seconds=mining_facts.break_seconds(deep_block, material=UNDERGROUND_MINING_MATERIAL)
+    )
+    return total
+
+
 def estimate(
     *,
     biome: str,

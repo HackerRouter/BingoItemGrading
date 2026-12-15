@@ -6,44 +6,13 @@ import math
 
 from bingo_grading import gamedata, mining_facts, units
 from bingo_grading.case.context import CaseContext
-from bingo_grading.mining import shaft_cost, surface_y_for
+from bingo_grading.mining import descend_cost, shaft_cost, surface_y_for
 from bingo_grading.plan import Action, Requirement
 from .bundle import ActionBundle
 
 
-
-
-def descend_cost(
-    depth: float,
-    *,
-    surface_y: int | None = None,
-    block: str = "stone",
-    deep_block: str = "deepslate",
-) -> float:
-    """从地表下潜 `depth` 格：竖井开挖，按岩层分段算。
-
-    地下结构不能「瞬间到达」：`ctx.travel` 只算跑图时间，不含往下挖。
-    地牢、矿道这类要从地表竖下去的地方都要加这一段。
-
-    **穿过 y=0 之后围岩是深板岩**（硬度 3.0 对石头 1.5），挖一格的耗时翻倍。
-    不分段会把古代城市（y=-51 要走 51 格深板岩）算成跟浅层结构一样便宜。
-    口径统一走 `mining.shaft_cost`（含截面）；案例层不重写公式。
-    """
-    top = surface_y_for() if surface_y is None else surface_y
-    bottom = float(top) - abs(depth)
-    if bottom >= 0:
-        return shaft_cost(
-            top, int(bottom), break_seconds=mining_facts.break_seconds(block, material=gamedata.UNDERGROUND_MINING_MATERIAL)
-        )
-    total = shaft_cost(
-        top, 0, break_seconds=mining_facts.break_seconds(block, material=gamedata.UNDERGROUND_MINING_MATERIAL)
-    )
-    total += shaft_cost(
-        0, int(bottom), break_seconds=mining_facts.break_seconds(deep_block, material=gamedata.UNDERGROUND_MINING_MATERIAL)
-    )
-    return total
-
-
+# `descend_cost` 现在住在核心 `bingo_grading.mining`（context 层也要用），
+# 这里 re-export 保持 `from bingo_grading.case.sources import descend_cost` 不变。
 
 
 # ---------------------------------------------------------------- 挖掘
@@ -90,6 +59,14 @@ def mine_vein(
     # 「必须挖穿 `1/ρ` 块岩层才碰到一块」。否则蜂巢（ρ=0.0048/区块）会算出
     # 111456 TU，而同一处取蜜只要 4.85 TU——两条模型差四个数量级。
     if search_ok:
+        # `ctx.mining` 选择的是「某个群系里最划算」的纵段；二维搜索只用了它的
+        # 密度，**不能把选群系那笔路费吞掉**——否则最富群系会变成免费传送
+        # （实测 `packed_ice` 从 0.93 掉到 0.45 TU）。这里把路费补回来。
+        travel_tu = 0.0
+        if estimate.biome:
+            found = ctx.biome_search_cost(estimate.biome, include_descent=False)
+            if found is not None:
+                travel_tu = found[0].value
         return _search_blocks(
             bundle,
             block=block,
@@ -102,6 +79,8 @@ def mine_vein(
             requires=requires,
             race=race,
             dimension=dimension or ctx.dimension,
+            travel_tu=travel_tu,
+            biome=estimate.biome,
         )
     if not estimate.density_trusted:
         # 样本太少又埋在地下：既不该按 `1/ρ` 外推，也不该按二维搜索。
@@ -166,6 +145,8 @@ def _search_blocks(
     requires: tuple[Requirement, ...],
     race: str | None,
     dimension: str,
+    travel_tu: float = 0.0,
+    biome: str = "",
 ) -> Action | None:
     """稀疏方块的二维搜索模型：找得到就走过去挖，不用挖穿岩层。
 
@@ -190,10 +171,15 @@ def _search_blocks(
         material=gamedata.UNDERGROUND_MINING_MATERIAL,
         fallback="stone",
     )
-    cost = distance * units.TU_PER_BLOCK_RUN + blocks * break_seconds / units.SECONDS_PER_TU
+    cost = (
+        distance * units.TU_PER_BLOCK_RUN
+        + blocks * break_seconds / units.SECONDS_PER_TU
+        + travel_tu
+    )
+    where = f"，先走到 {biome.split(':')[-1]}（{travel_tu:.2f} TU）" if biome and travel_tu > 0 else ""
     bundle.note(
         f"{block} 样本不足，按二维搜索计：每 {1.0 / per_chunk:.0f} 区块一处，"
-        f"找 {blocks:g} 块走 {distance:.0f} 格"
+        f"找 {blocks:g} 块走 {distance:.0f} 格{where}"
     )
     return Action(
         action_id=action_id,
@@ -204,7 +190,7 @@ def _search_blocks(
         label=(
             f"找 {block} 挖 {blocks:g} 块出 {batch:g} 个"
             f"（每 {1.0 / per_chunk:.0f} 区块一处，走 {distance:.0f} 格 + "
-            f"挖 {break_seconds:.1f}s×{blocks:g}）"
+            f"挖 {break_seconds:.1f}s×{blocks:g}{where}）"
         ),
         source="block_density:search",
         race=race,

@@ -5,7 +5,21 @@ from __future__ import annotations
 import math
 
 from bingo_grading import gamedata, paths
+from bingo_grading.mining import descend_cost, surface_y_for
 from .model import FISH_WATER_BIOMES, Sourced, _biome_feature_blocks
+
+
+def _patch_search_distance(area_fraction: float, patch_area: float) -> float:
+    """到最近斑块/群系的期望距离：`½·√(平均斑块面积 ÷ 面积占比)`。
+
+    把目标区域看成密度 `λ = 面积占比 ÷ 平均斑块面积`（片/格²）的二维泊松点过程，
+    随机点到最近目标的期望距离是 `0.5/√λ`。`patch_area` 是密度的分母：
+    - 找某个方块/水域时，用该目标自己的平均斑块面积；
+    - 找某个群系时，用**本维度全部群系的平均斑块面积**（跨越其他群系的路程尺度），
+      目标群系只用 `area_fraction` 决定要跨过多少个群系。
+    """
+    return 0.5 * math.sqrt(patch_area / area_fraction)
+
 
 class BiomesMixin:
     def placed_by_biome_feature(self, block: str, *, pack: str | None = None) -> bool:
@@ -63,16 +77,133 @@ class BiomesMixin:
         return out
 
 
-    def biome_search_cost(
+    def underground_biome_share(
         self, biome: str, *, dimension: str | None = None
+    ) -> tuple[str, float] | None:
+        """该群系是不是地下群系：`(所在维度, 占列比例)`。
+
+        `spawn_distribution.underground_biome_weights` 来自 `biome-histogram`
+        的地下层（每列一票：从浅到深找第一个与地表不同的群系）。地表群系在
+        这一栏只是被掠过的列，比例 ≤ 0.02%；洞穴群系是 3.7%～18.6%。
+        """
+        best: tuple[str, float] | None = None
+        for row in self.store.of_type("spawn_distribution"):
+            if row.scope_level != "dimension":
+                continue
+            if dimension is not None and row.dimension != dimension:
+                continue
+            weights = row.value.get("underground_biome_weights")
+            if not isinstance(weights, dict):
+                continue
+            share = weights.get(biome)
+            if not isinstance(share, (int, float)):
+                continue
+            share = float(share)
+            if share < gamedata.UNDERGROUND_BIOME_SHARE:
+                continue
+            if best is None or share > best[1]:
+                best = (row.dimension, share)
+        return best
+
+    def _biome_mean_y(self, biome: str, dimension: str) -> float | None:
+        """该群系体量的重心高度（`biome_profile.mean_y`）。"""
+        for row in self.store.of("biome_profile", ""):
+            if row.biome != biome or row.dimension != dimension:
+                continue
+            value = row.value.get("mean_y")
+            if isinstance(value, (int, float)):
+                return float(value)
+        return None
+
+    def _dimension_mean_patch_area(self, dimension: str) -> float | None:
+        """本维度「平均群系斑块面积」（格²），是「跨越其他群系」的搜索尺度。
+
+        派生自 `biome_patch`：每个斑块平均面积 = 总面积 ÷ 总斑块数。
+        某群系斑块数 ∝ `area_fraction ÷ mean_area`，所以
+
+            A_avg = 1 / Σ_b (area_fraction_b ÷ mean_area_b)
+
+        实测主世界 ≈ 321 格²（55 个群系）、下界 ≈ 6827、末地 ≈ 956。
+        """
+        key = ("mean_patch", dimension)
+        if key in self._dimension_cache:
+            return self._dimension_cache[key]
+        total = 0.0
+        for row in self.store.of_type("biome_patch"):
+            if row.scope_level != "biome" or row.dimension != dimension:
+                continue
+            value = row.value
+            fraction = value.get("area_fraction")
+            mean_area = value.get("mean_area")
+            if (
+                isinstance(fraction, (int, float))
+                and isinstance(mean_area, (int, float))
+                and fraction > 0
+                and mean_area > 0
+            ):
+                total += float(fraction) / float(mean_area)
+        result = 1.0 / total if total > 0 else None
+        self._dimension_cache[key] = result
+        return result
+
+    def biome_search_cost(
+        self,
+        biome: str,
+        *,
+        dimension: str | None = None,
+        include_descent: bool = True,
     ) -> tuple[Sourced, str] | None:
         """走到该群系的期望距离：`(Sourced 代价, 该群系所在维度)`。
 
-        与 `block_search_cost` 同一套面积占比法：
-        `距离 ≈ ½·√(256 ÷ area_fraction)`。群系的 `area_fraction` 是**占总地表
-        面积**的比例，所以分母直接用 256 格²。
+        分两种群系：
+
+        - **地表群系**：用 `biome_patch` 的**面积占比 + 本维度平均群系斑块面积**：
+          `距离 ≈ ½·√(A_avg ÷ area_fraction)`。要算的是「跨越其他群系到达它」的
+          路程，不是横穿目标群系内部的距离，所以尺度取本维度所有群系的平均斑块
+          大小 `A_avg`（`_dimension_mean_patch_area`），目标群系只通过
+          `area_fraction` 决定要跨过多少个群系。`mean_area` 缺失的旧快照退回
+          「一个区块一片」的 256 格² 假设。
+        - **地下群系**（`underground_biome_weights` 显著，如 lush_caves /
+          dripstone_caves / deep_dark）：`biome_patch` 量到的是它在**地表**的
+          那点露头（lush_caves 仅 0.003% 面积），不能当搜索面用。二维改用
+          `biome-histogram` 的地下占列比例（每列一票，从浅到深找第一个与
+          地表不同的群系）算水平距离，尺度同样用本维度平均群系斑块面积；三维
+          则是**打洞/下潜**到该群系的体量重心（`biome_profile.mean_y`），按
+          竖井口径 `descend_cost` 计价。`include_descent=False` 只算水平段——
+          `mining()` 的 `estimate` 已经自己含了从地表挖到矿段的竖井，不能再收一次。
         """
-        best: tuple[float, str] | None = None
+        underground = self.underground_biome_share(biome, dimension=dimension)
+        if underground is not None:
+            found_dimension, share = underground
+            scale = self._dimension_mean_patch_area(found_dimension)
+            if scale is None:
+                scale = 256.0
+            distance = _patch_search_distance(share, scale)
+            run = self.travel(distance, underground=False)
+            total = run.value
+            detail = (
+                f"走到 {biome.split(':')[-1]} 下方（{distance:.0f} 格；"
+                f"地下占列 {share:.1%}，本维度平均群系斑块 {scale:.0f} 格²）"
+            )
+            source = "spawn_distribution:underground"
+            if include_descent:
+                mean_y = self._biome_mean_y(biome, found_dimension)
+                if mean_y is None:
+                    detail += "（缺群系纵段数据，未计打洞）"
+                else:
+                    top = surface_y_for(found_dimension)
+                    depth = max(0.0, float(top) - mean_y)
+                    if depth > 0:
+                        shaft = descend_cost(depth, surface_y=top)
+                        total += shaft
+                        detail += (
+                            f" + 打洞到 y{mean_y:.0f}（自 y{top} 下潜 "
+                            f"{depth:.0f} 格，{shaft:.2f} TU）"
+                        )
+                        source += "+biome_profile:depth"
+            return Sourced(total, source, detail), found_dimension
+
+        best: tuple[float, str, float] | None = None
         for row in self.store.of_type("biome_patch"):
             if row.biome != biome:
                 continue
@@ -81,15 +212,26 @@ class BiomesMixin:
             fraction = row.value.get("area_fraction")
             if not isinstance(fraction, (int, float)) or fraction <= 0:
                 continue
-            distance = 0.5 * math.sqrt(256.0 / fraction)
+            scale = self._dimension_mean_patch_area(row.dimension)
+            if scale is None:
+                fallback = row.value.get("mean_area")
+                scale = (
+                    float(fallback)
+                    if isinstance(fallback, (int, float)) and fallback > 0
+                    else 256.0
+                )
+            distance = _patch_search_distance(float(fraction), float(scale))
             if best is None or distance < best[0]:
-                best = (distance, row.dimension)
+                best = (distance, row.dimension, float(scale))
         if best is None:
             return None
-        distance, found_dimension = best
-        underground = found_dimension != "minecraft:overworld"
-        travel = self.travel(distance, underground=underground)
-        detail = f"走到 {biome.split(':')[-1]}（{distance:.0f} 格）"
+        distance, found_dimension, scale = best
+        underground_dim = found_dimension != "minecraft:overworld"
+        travel = self.travel(distance, underground=underground_dim)
+        detail = (
+            f"走到 {biome.split(':')[-1]}（{distance:.0f} 格；"
+            f"本维度平均群系斑块 {scale:.0f} 格²）"
+        )
         return Sourced(travel.value, "biome_patch:search", detail), found_dimension
 
 
@@ -132,6 +274,48 @@ class BiomesMixin:
         return Sourced(biome[0].value + walk.value, "biome_patch+block_density", detail), detail
 
 
+    def biome_specific_ores(self, *, dimension: str | None = None) -> frozenset[str]:
+        """现场派生「真按群系过滤生成」的矿石集合。
+
+        判据是 `ore_density` 群系行的离散度：最富群系的每等效区块密度 ÷ 各群系
+        中位数 ≥ `gamedata.BIOME_SPECIFIC_ORE_RATIO`（2.5）。实测正好选出
+        copper / gold / emerald / deepslate_emerald 四种，与手写集合一致。
+
+        数据缺失或样本不足时退回 `gamedata.BIOME_SPECIFIC_ORES`——那个集合是
+        2026-11 实测后手写的，留作兜底而不是唯一来源。
+        """
+        dimension = dimension or self.dimension
+        key = ("biome_specific_ores", dimension)
+        cached = self._dimension_cache.get(key)
+        if cached is not None:
+            return cached
+        densities: dict[str, list[float]] = {}
+        for row in self.store.of_type("ore_density"):
+            if row.dimension != dimension:
+                continue
+            # 不可靠群系（覆盖区块不足）的离群值会把噪声抬成「群系特异」，
+            # 必须先排除（实测 deepslate_coal_ore 因此虚高到 9.7×）。
+            if row.value.get("reliable") is False:
+                continue
+            equivalent = row.value.get("equivalent_chunks")
+            blocks = row.value.get("total_blocks")
+            if not isinstance(equivalent, (int, float)) or equivalent <= 0:
+                continue
+            if not isinstance(blocks, (int, float)) or blocks <= 0:
+                continue
+            densities.setdefault(row.subject, []).append(float(blocks) / float(equivalent))
+        derived: set[str] = set()
+        for subject, values in densities.items():
+            if len(values) < 5:
+                continue
+            values.sort()
+            median = values[len(values) // 2]
+            if median > 0 and values[-1] / median >= gamedata.BIOME_SPECIFIC_ORE_RATIO:
+                derived.add(subject)
+        result = frozenset(derived) if derived else gamedata.BIOME_SPECIFIC_ORES
+        self._dimension_cache[key] = result
+        return result
+
     def block_search_cost(
         self, block: str, *, dimension: str | None = None
     ) -> tuple[Sourced, str] | None:
@@ -144,12 +328,16 @@ class BiomesMixin:
         折算 115 格）就属于这类：不用挖穿岩层，但要专门去找。
         """
         dimension = dimension or self.dimension
+        rows = [
+            row
+            for row in self.store.of("block_density", block)
+            if row.dimension == dimension
+        ]
+        # 「到最近的这个方块」用维度级密度（全图平均）；群系级行是「去那个群系
+        # 能挖到多少」，两种口径不能混，否则会拿最富群系当全图密度。
+        scoped = [row for row in rows if not row.biome] or rows
         density = 0.0
-        for row in self.store.rows.values():
-            if row.stat_type != "block_density" or row.subject != block:
-                continue
-            if row.dimension != dimension:
-                continue
+        for row in scoped:
             value = row.value.get("per_chunk_density")
             if isinstance(value, (int, float)) and value > density:
                 density = float(value)
@@ -184,11 +372,13 @@ class BiomesMixin:
         dimension = dimension or self.dimension
         counts: dict[str, float] = {}
         for subject in ("minecraft:amethyst_cluster", "minecraft:budding_amethyst"):
-            for row in self.store.rows.values():
-                if row.stat_type != "block_density" or row.subject != subject:
-                    continue
-                if row.dimension != dimension:
-                    continue
+            rows = [
+                row
+                for row in self.store.of("block_density", subject)
+                if row.dimension == dimension
+            ]
+            # 洞内比例用维度级总量（全图平均），群系级行是另一个口径。
+            for row in [row for row in rows if not row.biome] or rows:
                 density = row.value.get("per_chunk_density")
                 if isinstance(density, (int, float)) and density > 0:
                     counts[subject] = float(density)
@@ -244,7 +434,7 @@ class BiomesMixin:
                 continue
             if not isinstance(area, (int, float)) or area <= 0:
                 continue
-            distance = 0.5 * math.sqrt(area / fraction)
+            distance = _patch_search_distance(float(fraction), float(area))
             if best is None or distance < best[0]:
                 best = (distance, row.biome, float(fraction), float(area))
         if best is None:

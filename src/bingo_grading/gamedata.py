@@ -88,6 +88,16 @@ WAX_OFF_SECONDS = 0.3
 # 跑到未记录区块），书写并签名同理。成本就是一次右键，不叠行程。
 ITEM_CONVERT_SECONDS = 1.0
 
+# 附魔台附一次魔（放工具、放青金石、点选）的手工耗时。
+# **待实测**：TimingMeasurements 里没有这个场景，暂取 8 秒（与一次合一同量级）。
+ENCHANT_ATTEMPT_SECONDS = 8.0
+
+# 附出精准采集需要的期望尝试次数。
+# **待定**：等级 30 的附魔是三选一，silk touch 不保证出现；这里暂取 3 次
+# 作为「至少试几次」的下界，还没有实测分布。改这个数会直接影响 45 个
+# 精准采集方块的挖矿路线，定值前不要把它当精确值。
+SILK_TOUCH_ENCHANT_ATTEMPTS = 3.0
+
 # 铁匠台三级的降级链：anvil → chipped_anvil → damaged_anvil。
 # 每次使用（修理/重命名/附魔合成）有 12% 概率掉一级，与使用类型无关；
 # 所以「用到掉一级」的期望次数是 1/0.12 ≈ 8.33 次。
@@ -670,6 +680,13 @@ FISH_WATER_BIOMES = frozenset(
 #
 # 不在这个集合里的矿石一律按「就地挖」定价（密度取所有群系合并采样）。
 # 新增前先看 `ore_density` 的离散度，别凭印象加。
+# 判「这个矿石真按群系过滤」的密度比阈值：最富群系 ÷ 中位群系。
+# 实测（26.3、ore_density 群系行）：copper 2.6、gold 7.6、emerald 627、
+# deepslate_emerald ∞；coal 2.4、iron 1.2、diamond 1.2、redstone 1.2。
+# 2.5 正好把前四种与其余分开，与手写的 `BIOME_SPECIFIC_ORES` 完全一致。
+# 下游用 `CaseContext.biome_specific_ores()` 现场派生；这个常量只是数据缺失时的兜底。
+BIOME_SPECIFIC_ORE_RATIO = 2.5
+
 BIOME_SPECIFIC_ORES: frozenset[str] = frozenset(
     {
         "minecraft:emerald_ore",
@@ -678,6 +695,14 @@ BIOME_SPECIFIC_ORES: frozenset[str] = frozenset(
         "minecraft:copper_ore",
     }
 )
+
+# 判「地下群系」的最少占列比例（`spawn_distribution.underground_biome_weights`）。
+#
+# `biome-histogram` 的地下层是每列一票：从浅到深找第一个与地表不同的群系。
+# 实测主世界：dripstone_caves 18.6%、lush_caves 17.0%、deep_dark 7.05%、
+# sulfur_caves 3.7%；地表群系在这一栏都 ≤ 0.02%（只是被掠过或洞穴层偶穿的列）。
+# 取 1%：四个洞穴群系全部认出，又不把地表群系的噪声当洞穴。
+UNDERGROUND_BIOME_SHARE = 0.01
 
 # 各维度的地表高度近似值，用于算「从地表到目标层的距离」。
 #

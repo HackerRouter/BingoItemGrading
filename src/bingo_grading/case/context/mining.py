@@ -31,12 +31,13 @@ class MiningMixin:
         cache_key = (subject, dimension, target_items, entries_per_block)
         if cache_key in self._mining_cache:
             return self._mining_cache[cache_key]
-        rows = [
-            row
-            for stat_type in ("ore_density", "block_density")
-            for row in self.store.of(stat_type, subject)
-            if row.dimension == dimension
-        ]
+        # `ore_density` 与 `block_density` 是两套覆盖：矿石优先走 `ore_density`
+        # （带暴露口径、群系级 surface 行），其余方块走 `block_density`。两者同时
+        # 存在时（矿石也进了 biome-block-density）不能一起合并，否则同一群系
+        # 同一方块会被算两遍。
+        ore_rows = [row for row in self.store.of("ore_density", subject) if row.dimension == dimension]
+        block_rows = [row for row in self.store.of("block_density", subject) if row.dimension == dimension]
+        rows = ore_rows or block_rows
         if not rows:
             self._mining_cache[cache_key] = (None, None)
             return None, None
@@ -70,7 +71,11 @@ class MiningMixin:
         # （见 `mining.BIOME_SPECIFIC_ORES`），或者「就地挖」算不出来
         # （下界矿石的 `ore_density` 不带 `by_section`，合并会失败）——
         # 后者不能把整条路判死，只能退回逐群系。
-        allow_biome = (not is_ore) or subject in BIOME_SPECIFIC_ORES or local is None
+        allow_biome = (
+            (not is_ore)
+            or subject in self.biome_specific_ores(dimension=dimension)
+            or local is None
+        )
         for row in rows:
             if not allow_biome:
                 break
@@ -88,11 +93,12 @@ class MiningMixin:
             # 「专门去那个群系挖」要付路费。原先这里只按挖掘时间排序，
             # 等于假定玩家能零成本出现在密度最高的群系——`iron_ore` 因此
             # 选了 `ice_spikes`、`coal_ore` 选了 `frozen_peaks`。
-            # 只有矿石算路费：`block_density` 的「找方块」成本另有
-            # `block_search_cost()` 那条路，不在这里重复计。
+            # 群系级 `block_density` 同理：不付费就会挑「最富的那个群系」。
             travel = 0.0
-            if row.stat_type == "ore_density" and row.biome:
-                found = self.biome_search_cost(row.biome)
+            if row.biome:
+                # `estimate` 的每个纵段已经含了「从地表挖到该段」的竖井，
+                # 这里只补「走到该群系」的水平段，否则地下群系会收两遍打洞。
+                found = self.biome_search_cost(row.biome, include_descent=False)
                 if found is not None:
                     travel = found[0].value
             estimates.append((estimate, travel))
@@ -150,9 +156,11 @@ class MiningMixin:
             for row in self.store.of("block_density", block)
             if row.dimension == dimension
         ]
-        if not rows:
+        # 地表/洞穴总量用维度级行（分母是整次扫描），不能拿最富的群系行。
+        scoped = [row for row in rows if not row.biome] or rows
+        if not scoped:
             return None  # type: ignore[return-value]
-        best = max(rows, key=lambda row: row.value.get("per_chunk_density") or 0.0)
+        best = max(scoped, key=lambda row: row.value.get("per_chunk_density") or 0.0)
         total_density = best.value.get("per_chunk_density") or 0.0
         if total_density <= 0:
             return None  # type: ignore[return-value]
@@ -243,9 +251,10 @@ class MiningMixin:
             for row in self.store.of("block_density", block)
             if row.dimension == dimension
         ]
-        if not rows:
+        scoped = [row for row in rows if not row.biome] or rows
+        if not scoped:
             return None  # type: ignore[return-value]
-        best = max(rows, key=lambda row: row.value.get("per_chunk_density") or 0.0)
+        best = max(scoped, key=lambda row: row.value.get("per_chunk_density") or 0.0)
         total_density = best.value.get("per_chunk_density") or 0.0
         density = total_density * cave_share
         if density <= 0:
@@ -330,7 +339,7 @@ class MiningMixin:
         samples = [(value, row) for value, row in samples if value > 0]
         if not samples:
             return None
-        if block in BIOME_SPECIFIC_ORES:
+        if block in self.biome_specific_ores(dimension=dimension):
             exposed, row = max(samples, key=lambda item: item[0])
             detail = f"{row.biome} 暴露最多"
         else:

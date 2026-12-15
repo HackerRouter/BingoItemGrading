@@ -229,6 +229,31 @@ CASTING: Construct = Construct(
     source="game_rule:cast:obsidian",
 )
 
+# 精准采集：`enchant:minecraft:silk_touch` 是**硬前置**，但附魔本身不是物品。
+# 这里把它建成一个能力，输入是附魔台（可复用，`once`）、青金石与附魔尝试时间。
+# 工具本身由记录里的 `tool:` 前置单独给（`_ensure_tool`），本能力只表示
+# 「已经有一把带精准采集的工具」。
+SILK_TOUCH = "capability:enchant:minecraft:silk_touch"
+ENCHANT_CONSTRUCTS: tuple[Construct, ...] = (
+    Construct(
+        id="enchant:silk_touch",
+        product=SILK_TOUCH,
+        amount=1.0,
+        inputs=(
+            ("minecraft:enchanting_table", 1.0),
+            ("minecraft:lapis_lazuli", 3.0 * gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS),
+        ),
+        once_inputs=("minecraft:enchanting_table",),
+        seconds=gamedata.ENCHANT_ATTEMPT_SECONDS * gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS,
+        label=(
+            "摆附魔台、反复附魔直到出精准采集"
+            f"（按 {gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS:g} 次尝试、"
+            f"每次 3 青金石 + {gamedata.ENCHANT_ATTEMPT_SECONDS:g}s 计）"
+        ),
+        source="game_rule",
+    ),
+)
+
 LAVA_BUCKET = "minecraft:lava_bucket"
 
 # 岩浆桶：拿铁桶去岩浆边舀一桶。
@@ -389,6 +414,7 @@ CONSTRUCTS: tuple[Construct, ...] = (
     + WITHER_CONSTRUCTS
     + BUCKET_CONSTRUCTS
     + SNIFFER_CONSTRUCTS
+    + ENCHANT_CONSTRUCTS
     + (CASTING,)
 )
 

@@ -26,6 +26,9 @@ BIOME_FILE = "biome-histogram.json"
 BIOME_PATCH_FILE = "biome-patch.json"
 
 
+BIOME_BLOCK_DENSITY_FILE = "biome-block-density.json"
+
+
 STRUCTURE_FILE = "structure-spacing.json"
 
 
@@ -50,6 +53,9 @@ LAVA_SUBJECT = "minecraft:surface_lava_lake"
 
 # 已知存在、但第一版没有对应 `stat_type` 的分析器。列出来是为了让缺口报告
 # 明确说「测到了但没接」，而不是让人以为没测。
+#
+# `biome-block-density` 已接入：`biome_profile` + 群系级 `block_density`；
+# 不再登记为未映射。
 UNMAPPED_ANALYZERS: dict[str, str] = {}
 
 

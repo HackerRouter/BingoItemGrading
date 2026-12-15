@@ -219,6 +219,30 @@ def _ensure_tool(
 
 
 
+def _ensure_enchant(
+    ctx: CaseContext,
+    result: GraphActions,
+    once_caps: set[str],
+    node: str,
+) -> str | None:
+    """把 `enchant:<id>` 前置翻成一次性能力。
+
+    上游的战利品表条件里有 `enchant:minecraft:silk_touch` 这类硬前置，
+    但附魔不是物品。构造表里登记了 `capability:enchant:<id>` 的产出
+    （见 `constructs.ENCHANT_CONSTRUCTS`），这里只负责递归展开与去重。
+    """
+    cap = f"capability:{node}"
+    if cap in once_caps:
+        return cap
+    if cap not in _constructs.by_product():
+        result.uncovered[f"缺附魔能力建模:{node}"] += 1
+        return None
+    if result.visit is not None:
+        result.visit(cap, 0)
+    once_caps.add(cap)
+    return cap
+
+
 def _ensure_access(
     ctx: CaseContext,
     result: GraphActions,

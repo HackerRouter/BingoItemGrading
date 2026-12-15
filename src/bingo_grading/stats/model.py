@@ -48,9 +48,10 @@ STAT_VALUE_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
             "between_variant_variance",
         ),
     },
-    # 非矿石方块的群系级密度（紫颂植物、黑曜石、原木等）。
-    # 与 `ore_density` 同口径（群系等效区块），但上游把它归在 `bulk` 类：
-    # 只数数量，不做暴露判定。
+    # 非矿石方块的密度：维度级行来自 `section-block-histogram`，群系级行
+    # 来自 `biome-block-density`（in-situ 时 `equivalent_chunks` 是等效满固体
+    # 区块；surface 时是地表列数/256）。`by_section` 的 `per_chunk` 是该段
+    # 贡献的每等效区块数量，口径与 `ore_density` 一致。
     "block_density": {
         "required": ("per_chunk_density",),
         "optional": (
@@ -59,6 +60,7 @@ STAT_VALUE_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
             "total_blocks",
             "reliable",
             "by_section",
+            "biome_basis",
             "variant_breakdown",
             "between_variant_variance",
         ),
@@ -116,8 +118,24 @@ STAT_VALUE_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
             "variant_breakdown",
             "between_variant_variance",
         ),
-    },
-    # 一次「触发」的期望产出。触发方式由 `trigger` 说明：
+    },    # 群系的三维纵段轮廓：该群系体量在哪些 y 上、重心在哪个高度。
+    # 来源是 `biome-block-density`（in-situ 口径）：`sections` 是
+    # `{段起始 y: {y_range, blocks}}`，`blocks` 是该群系该 16 格区段的可挖固体数。
+    # 地下群系（洞穴类）的「要打洞到哪一层」由 `mean_y` / `median_y` 给。
+    "biome_profile": {
+        "required": ("mean_y", "sections"),
+        "optional": (
+            "median_y",
+            "min_y",
+            "max_y",
+            "equivalent_chunks",
+            "chunks",
+            "biome_basis",
+            "volume_fraction",
+            "variant_breakdown",
+            "between_variant_variance",
+        ),
+    },    # 一次「触发」的期望产出。触发方式由 `trigger` 说明：
     # `block_break` / `kill` / `chest_open` / `shear` / `brush`。
     # 所有直接来源（方块、生物、箱子、剪毛、刷扫）用同一口径，才能横向比较。
     "loot_expectation": {
@@ -270,6 +288,7 @@ SPATIAL_TYPES = (
     "block_exposure",
     "section_fill",
     "biome_patch",
+    "biome_profile",
     "structure_density",
     "mob_density",
     "spawn_distribution",

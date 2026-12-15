@@ -188,11 +188,18 @@ def test_collect_offers_both_surface_and_vein(toolchain: ActionBundle) -> None:
 
 @pytest.mark.skipif(not INDEX.exists(), reason=f"缺少来源索引 {INDEX}")
 def test_clay_keeps_surface_and_cave_sources(ctx: CaseContext) -> None:
-    """粘土三档：地表（找首片便宜）、洞穴（到达贵但单价低）、矿道（盲挖）。"""
+    """粘土三档：地表（找首片便宜）、洞穴（到达贵但单价低）、矿道（盲挖）。
+
+    粘土**方块**本身要精准采集才掉（徒手只掉粘土球），所以 2026-12 的 RA 修复后
+    三条挖掘路线都带 `:silktouch` 后缀与附魔前置。旧 ID（`mine:surface:clay`）
+    是不带精准采集的错误路线，不该再存在。
+    """
     aset = actions.build(ctx, "minecraft:clay").actionset()
     ids = {action.action_id for action in aset.actions}
-    assert {"mine:surface:clay", "mine:cave:clay"} <= ids
+    expected = {"mine:surface:clay:silktouch", "mine:cave:clay:silktouch"}
+    assert expected <= ids
+    # 同名的基础 ID 仍然存在，但它们服务的是 `clay_ball`（徒手掉球），不是粘土方块。
     solved = solve(aset, "minecraft:clay", 1.0)
     curve = {seg.action_id for seg in solved.curve_of("minecraft:clay").segments}
     # 前两条都该活下来：小需求量选地表，大需求量会换洞穴
-    assert {"mine:surface:clay", "mine:cave:clay"} <= curve
+    assert expected <= curve

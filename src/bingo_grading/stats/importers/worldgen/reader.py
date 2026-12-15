@@ -6,9 +6,9 @@ import json
 
 from pathlib import Path
 from .. import ore_stats
-from .biomes import _import_biome_patches, _import_biomes
+from .biomes import _import_biome_block_density, _import_biome_patches, _import_biome_profiles, _import_biomes, _load_biome_density_payloads
 from .exposure import _import_cave_exposure
-from .model import BIOME_FILE, BIOME_PATCH_FILE, CAVE_EXPOSURE_FILE, ENTITY_FILE, HISTOGRAM_FILE, ImportError_, ImportResult, LAVA_FILE, LOOT_STAT_TYPE, ORE_STATS_INDEX, STRUCTURE_FILE, SUPPORTED_SCHEMA, Target, UNMAPPED_ANALYZERS, _all_dimensions, _read, _results_of
+from .model import BIOME_BLOCK_DENSITY_FILE, BIOME_FILE, BIOME_PATCH_FILE, CAVE_EXPOSURE_FILE, ENTITY_FILE, HISTOGRAM_FILE, ImportError_, ImportResult, LAVA_FILE, LOOT_STAT_TYPE, ORE_STATS_INDEX, STRUCTURE_FILE, SUPPORTED_SCHEMA, Target, UNMAPPED_ANALYZERS, _all_dimensions, _read, _results_of
 from .ores import _import_ore_stats
 from .structures import _import_structures
 from .world import _import_block_histogram, _import_entities, _import_lava
@@ -67,6 +67,7 @@ def import_run(
         raise ImportError_(str(exc)) from exc
     biome = _read(run_dir, BIOME_FILE)
     biome_patch = _read(run_dir, BIOME_PATCH_FILE)
+    biome_density = _load_biome_density_payloads(run_dir)
     structure = _read(run_dir, STRUCTURE_FILE)
     entity = _read(run_dir, ENTITY_FILE)
     lava = _read(run_dir, LAVA_FILE)
@@ -75,7 +76,7 @@ def import_run(
 
     targets = dimensions
     if targets is None:
-        targets = _all_dimensions([ore_payloads, *_results_of(
+        targets = _all_dimensions([ore_payloads, biome_density, *_results_of(
             biome, biome_patch, structure, entity, lava, histogram, cave_exposure
         )])
     if not targets:
@@ -87,6 +88,8 @@ def import_run(
         present["biome-histogram"] = BIOME_FILE
     if biome_patch is not None:
         present["biome-patch"] = BIOME_PATCH_FILE
+    if biome_density:
+        present["biome-block-density"] = BIOME_BLOCK_DENSITY_FILE
     if structure is not None:
         present["structure-spacing"] = STRUCTURE_FILE
     if entity is not None:
@@ -104,6 +107,9 @@ def import_run(
     for dimension in targets:
         if ore_payloads:
             _import_ore_stats(ore_payloads, result, pack_version, dimension, run_dir)
+        if biome_density:
+            _import_biome_profiles(biome_density, result, pack_version, dimension, run_dir)
+            _import_biome_block_density(biome_density, result, pack_version, dimension, run_dir)
         for doc, importer in (
             (biome, _import_biomes),
             (biome_patch, _import_biome_patches),

@@ -22,7 +22,7 @@
 | C10 | 矿石密度没有纵段分解 | 无法区分「浅层可挖」与「深层要掘」，恶地金矿正卡在这里 | ✅ 已实现（群系级带 `sectionProfiles` 纵段剖面） |
 | C11 | 无地下空洞率/通道密度 | 「最多去矿洞」这条路径无法量化 | ⬜ 未实现 |
 | C12 | 结构间距只有全域值 | 分不出「从目标群系内出发」与「从群系外出发」 | ⬜ 未实现 |
-| C13 | 非矿石方块无群系级密度 | `chorus_plant`、原木、沙、陶瓦都算不了 | ✅ 已实现（`section-block-histogram` → `block_density`，518 行） |
+| C13 | 非矿石方块无群系级密度 | `chorus_plant`、原木、沙、陶瓦都算不了 | ✅ 已实现（`section-block-histogram` 维度级 + `biome-block-density` 群系级，均落 `block_density`） |
 | C14 | 非矿石方块无暴露率 | 只能按方块名后缀猜「地表/地下」，`bamboo` 被算成 64 TU（实际长在地表，差 62 倍） | ✅ 已实现（`cave-exposure` → `block_exposure`，6 面判定且把天空/洞穴拆开） |
 | C15 | 地牢未按高度拆分 | `structure-interior.dungeons` 只有 `count` / `byKind`（僵尸/蜘蛛/骷髅），没有深度轴；下游算搜索成本时分子只能取浅层洞穴、分母却是深浅之和 | ✅ 已实现（`dungeons.byDepth`：shallow 2603 / deep 4954，各带 `containers` 与 `containersPerDungeon`；下游已导入为 `by_depth`） |
 | C16 | `structure_content.containers_per_start` 覆盖只有 13/53 | 40 个结构变体算不出「一趟能开几个箱」，它们的箱子来源只能整条缺席 | ✅ **已解决**：`2026-11-11T16-05-19-027Z` 的 `structure-interior` 按结构给出 `containers` / `containersPerStart` / `containersPerCoveredChunk`，下游覆盖升到 **54/58**。仅剩 4 个变体无箱数，其中 `monument` / `nether_fossil` / `swamp_hut` 在 vanilla 里本就没有战利品箱，不是缺口；`pillager_outpost` 的问题是缺结构集合级密度（C12 范畴） |

@@ -30,7 +30,7 @@
 | `stat_type` | 必需键 | 主要可选键 |
 |---|---|---|
 | `ore_density` | `per_chunk_density` | `equivalent_chunks` `chunks` `total_blocks` `reliable` `by_section` |
-| `block_density` | `per_chunk_density` | 同上（非矿石方块，上游 `bulk` 类） |
+| `block_density` | `per_chunk_density` | 同上 + `biome_basis`；维度级来自 `section-block-histogram`，群系级来自 `biome-block-density`（全部非空气方块） |
 | `ore_exposure` | `air_exposed` `water_exposed` `buried` `per_chunk_density` `air_exposed_share` | `by_section` `family` |
 | `block_exposure` | `per_chunk_density` `sky_air_share` `cave_air_share` `water_share` `buried_share` | `air_exposed_share` `cave_share_of_air` `both_air_share` `unknown_share` `sample_blocks` `reliable` |
 | `section_fill` | `sections` | `chunks` |
@@ -38,6 +38,7 @@
 | `mob_density` | `per_chunk` | `chunks_per` `groups_per_chunk` `avg_group_size` `avg_y` `category` |
 | `spawn_distribution` | `biome_weights` | `underground_biome_weights` `water_share` |
 | `biome_patch` | `patch_density` `mean_area` `area_variance` `area_fraction` `vertical_condition_prob` | `patches` `median_area` `max_area` `edge_touch` `neighbors` `autocorr_tier` `reliable` |
+| `biome_profile` | `mean_y` `sections` | `median_y` `min_y` `max_y` `equivalent_chunks` `chunks` `biome_basis` `volume_fraction` |
 | `loot_expectation` | `per_trigger_expected` `trigger` | `table` `chests_per_structure` `structure_frequency` `assumptions` `unsupported` |
 | `structure_content` | `source` `containers` `loot_tables` | `templates` `containers_per_start` `loot_tables_per_start` `blocks` `blocks_per_start` `spawners_per_start` `entities_per_start` `by_depth` |
 | `trade_offer` | `offers` `offer_count` | `trades_ref` |
@@ -65,6 +66,15 @@
 它只是**代理**：地下大洞穴所在的段按 16 格平均后填充率依然很高（繁茂洞穴段 89.1%），所以「方块自身是否暴露在洞穴空气中」它给不了——精确口径是 `ore_exposure.air_exposed_share`（含 cave 空气，见采集侧需求 C14）。
 
 `biome_patch.area_variance` 用**变异系数平方**（`var / mean²`），不是原始方差：原始方差随尺度变，跨群系不可比。`area_variance` 是最弱的可靠性信号，`edge_touch > 0` 表示有斑块被扫描边界截断，此时 `mean_area` 会系统性偏低。
+
+`block_density` 有两层，**不能混用**：
+
+- **维度级**（`scope_level=dimension`，来自 `section-block-histogram`）：全维度每区块平均，不带 `biome`，也不带 `equivalent_chunks`。回答「随便站在哪挖，平均有多少」。
+- **群系级**（`scope_level=biome`，来自 `biome-block-density`）：`per_chunk_density = biomes[].blocks[id] / chunkEquivalent`，`by_section[段].per_chunk = 段内数量 / chunkEquivalent`，带 `equivalent_chunks`。回答「去这个群系能挖到多少」。
+  导入时该维度的群系级 `block_density` 整批替换（`ore-stats` 的 `bulk` 旧行是 `surface` 口径且含零值，被 `biome-block-density` 的全量三维行覆盖）；只写非零方块。
+  `mining()` 的「就地挖」用 `equivalent_chunks` 加权合并群系行；需要**维度级总量**的消费点（地表/洞穴采集、`block_search_cost`、紫颂类比值、结构方块摊派）必须显式排除 `row.biome`，否则会拿最富群系当全图密度。
+
+`biome_profile` 来自 `biome-block-density`（`in-situ` 口径）：`sections` 的 `blocks` 是该群系该 16 格区段的可挖固体数，`mean_y` / `median_y` 按 `blocks` 加权。地下群系（`spawn_distribution.underground_biome_weights` 占列比例 ≥ 1%）的水平到达用地下占列比例算，三维到达按 `mean_y` 从地表 `surface_y_for` 用竖井口径 `descend_cost` 计价——`mining()` 的 `estimate` 本身已含从地表挖到矿段的竖井，那里调用 `biome_search_cost(..., include_descent=False)` 只收水平段，避免重复收打洞。群系到达的水平距离统一用 `½·√(A_avg ÷ area_fraction)`：`A_avg` 是**本维度平均群系斑块面积**（`A_avg = 1 / Σ_b (area_fraction_b ÷ mean_area_b)`，主世界 ≈ 321 格²），度量的是「跨越其他群系」的路程，不是横穿目标群系内部的距离；目标群系只通过 `area_fraction`（地下群系用占列比例）出现。`biome_patch` 不可用时退回 256 格²。
 
 `ore_density` 与 `ore_exposure` 是两个口径，不能互换（[ADR 0012](adr/0012-biome-ore-density-without-exposure.md)）：
 
@@ -135,7 +145,8 @@ v3 只改了结构行的形状：`set` 可为 `null`（读不到结构集合表�
 |---|---|---|
 | `ore-stats`（`biomes[].exposure`） | `ore_density`（群系级，按方块） | 每群系等效区块的平均数；**不含暴露**（[ADR 0012](adr/0012-biome-ore-density-without-exposure.md)）；带 `by_section` 纵段 |
 | `ore-stats`（`biomes[].exposure`） | `ore_exposure`（群系级） | 暴露分解；`air_exposed_share` 由 `airPct` 折算 |
-| `ore-stats`（`biomes[].bulk`） | `block_density`（群系级） | 非矿石方块（紫颂植物、黑曜石、原木），上游只数数量 |
+| `ore-stats`（`biomes[].bulk`） | `block_density`（群系级，旧快照兜底） | 非矿石方块（紫颂植物、黑曜石），上游只数数量；有 `biome-block-density` 时被其全量三维行整批替换 |
+| `biome-block-density` | `block_density`（群系级，按方块）+ `biome_profile`（群系级） | 全量非空气方块的三维密度（`per_chunk = count / chunkEquivalent`，带 `by_section` 与 `biome_basis`）；群系纵段轮廓给打洞深度 |
 | `cave-exposure` | `block_exposure`（维度级） | **6 面邻接判定**：天空空气 / 洞穴空气 / 水 / 埋着 四分。与 `ore_exposure` 的区别是把天空与洞穴拆开了（后者混在一起，见 [ADR 0014](adr/0014-air-exposure-cave-conflation.md)） |
 | `section-block-histogram` | `section_fill`（维度级） | 逐纵段实心占比：`fill = avgTotal/4096`，`fill_dry` 扣掉水与岩浆。用来判断「某位置上下是否敞开」 |
 | `biome-patch` | `biome_patch`（群系级） | 斑块连通分量面积分布、地表开放性、邻接群系；`vertical_condition_prob` 取 `openSurfaceShare` |
@@ -157,7 +168,7 @@ v3 只改了结构行的形状：`set` 可为 `null`（读不到结构集合表�
 导入不猜。以下情况一律进缺口报告，不写进 `world_stat`：
 
 - 某维度在产物里不存在时，不写该维度的任何行，并在 `unmapped_provenance` 点名。
-- 计数为 0 的方块不写 `ore_exposure` 行（零暴露会让「顺路能捡到」看起来成立）；`ore_density` / `block_density` 则保留真 0，因为那里表达「这个群系确实没有」。
+- 计数为 0 的方块不写 `ore_exposure` 行（零暴露会让「顺路能捡到」看起来成立）；`ore_density` 与旧 `block_density` 群系行保留真 0（表达「这个群系确实没有」），而 `biome-block-density` 的群系级 `block_density` 只列非零方块（未列出即 0）。
 - 结构没有任何距离测量，也没有配置间距。
 - 没有对应 `stat_type` 的分析器（列在 `unmapped_analyzers`）。
 

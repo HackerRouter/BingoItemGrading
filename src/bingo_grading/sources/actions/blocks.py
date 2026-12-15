@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import math
 from typing import Mapping
-from bingo_grading import copper_facts, gamedata
+from bingo_grading import copper_facts, gamedata, mining_facts
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import loot_site, mine_cave, mine_geode, mine_surface, mine_vein, resin_farm, seconds, structure_block
 from bingo_grading.plan import Action, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import index as source_index
 
-from .capabilities import _ensure_access, _ensure_capability, _ensure_tool
+from .capabilities import _ensure_access, _ensure_capability, _ensure_enchant, _ensure_tool
 from .common import DIMENSION_ACCESS, GEODE_SOURCES, RESIN_SOURCES, _short, _structure_maps
 from .crops import plant_crop
 from .graph import GraphActions
@@ -145,6 +145,48 @@ def _block(
             return None
     entries = float(record.yield_per_trigger or 1.0)
     tool_requires = _ensure_tool(ctx, result, once_caps, block)
+    # 同一方块同一物品可能有多条记录，只差硬前置（树叶：剪刀 / 精准采集）。
+    # 动作 ID 里不带前置就会撞成「同 ID 同物品 → 第二条被跳过」，两条路线只剩先
+    # 访问到的那条。这里把前置写进 ID，让它们各自留在图上由引擎比价。
+    variant = ""
+    for node in record.prereq:
+        if not isinstance(node, str):
+            continue
+        if node.startswith("enchant:"):
+            variant = f":{node.split(':')[-1].replace('_', '')}"
+            break
+        if node == "tool:minecraft:shears":
+            variant = ":shears"
+    base = f"{_short(block)}{variant}"
+    # 来源记录里的硬前置（`tool:` / `enchant:`）以前只进 `route` 与槽位分类，
+    # 四条采集模型一条都没挂，于是 `tool:minecraft:shears`、`enchant:silk_touch`
+    # 这类条件在动作图上完全消失。这里逐个翻成 `once` 前置：
+    # - `tool:` 是方块属性（最弱合格工具由 `_ensure_tool` 给，记录里的工具再补一条，
+    #   两者去重）；`tool:minecraft:shears` 不在挖掘标签里，只能从这里来。
+    # - `enchant:` 走 `_ensure_enchant`，由构造表给「附魔台 + 青金石」的能力。
+    extra_requires: list[Requirement] = []
+    seen_tools = {req.item for req in tool_requires}
+    for node in record.prereq:
+        if not isinstance(node, str):
+            continue
+        if node.startswith("tool:"):
+            item = node[len("tool:"):]
+            # 战利品表里写的是工具类别时（`tool:minecraft:axe`），换成具体物品；
+            # 直接当前置会指向不存在的 `minecraft:axe`，`settle_prereqs` 会报缺生产者。
+            class_name = item.split(":", 1)[-1]
+            if class_name in mining_facts.TOOL_CLASSES:
+                item = mining_facts.tool_item(class_name)
+            if not item or item in seen_tools:
+                continue
+            if result.visit is not None:
+                result.visit(item, 0)
+            extra_requires.append(Requirement(item, 1.0, MODE_ONCE))
+            seen_tools.add(item)
+        elif node.startswith("enchant:"):
+            cap = _ensure_enchant(ctx, result, once_caps, node)
+            if cap is not None:
+                extra_requires.append(Requirement(cap, 1.0, MODE_ONCE))
+    block_requires = tool_requires + tuple(extra_requires)
     made = 0
     surface = mine_surface(
         result.bundle,
@@ -152,8 +194,8 @@ def _block(
         block=block,
         item=record.item,
         batch=1.0,
-        action_id=f"mine:surface:{_short(block)}",
-        requires=tool_requires,
+        action_id=f"mine:surface:{base}",
+        requires=block_requires,
         entries_per_block=entries,
     )
     if surface is not None:
@@ -165,8 +207,8 @@ def _block(
         block=block,
         item=record.item,
         batch=1.0,
-        action_id=f"mine:cave:{_short(block)}",
-        requires=tool_requires,
+        action_id=f"mine:cave:{base}",
+        requires=block_requires,
         entries_per_block=entries,
     )
     if cave is not None:
@@ -206,8 +248,8 @@ def _block(
             batch=1.0,
             entries_per_block=entries,
             dimension=block_dimension,
-            requires=cross_requires + tool_requires,
-            action_id=f"mine:vein:{_short(block)}",
+            requires=cross_requires + block_requires,
+            action_id=f"mine:vein:{base}",
             # 只有真正埋着的方块才用「挖穿岩层」的矿道模型。地表/树上的稀疏
             # 方块（蜂巢 ρ=0.0048/区块、紫颂花、仙人掌花）`1/ρ` 线性外推会
             # 给出五位数——同一处蜂巢取蜜只要 4.85 TU，作为物品却要 111456 TU。
