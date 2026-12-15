@@ -143,6 +143,7 @@ def build(
     structure_density: dict[str, dict] | None = None,
     provenance: str = "",
     tags: object | None = None,
+    enchants: object | None = None,
 ) -> tuple[list[WorldStat], dict]:
     """生成统计行。返回 `(行, 报告)`。
 
@@ -166,7 +167,11 @@ def build(
                 continue
             for condition, tool_probability in TOOL_VARIANTS:
                 result = expect(
-                    table_id, tables, tool_probability=tool_probability, tags=tags
+                    table_id,
+                    tables,
+                    tool_probability=tool_probability,
+                    tags=tags,
+                    enchants=enchants,
                 )
                 rows.append(
                     WorldStat(
@@ -199,6 +204,8 @@ def build(
         density = structure_density.get(set_id) or {}
         for condition, tool_probability in TOOL_VARIANTS:
             per_item: dict[str, float] = {}
+            # 附魔变体的加权和（与 per_item 同口径，最后除以 weight_sum）。
+            per_enchanted: dict[str, dict[str, float]] = {}
             # 二阶矩加权和：多张表按出现频率混合时，方差不能各自相加，
             # 得用混合分布的 `E[X²] - E[X]²`。
             second: dict[str, float] = {}
@@ -209,7 +216,11 @@ def build(
                 if table_id not in tables:
                     continue
                 result = expect(
-                    table_id, tables, tool_probability=tool_probability, tags=tags
+                    table_id,
+                    tables,
+                    tool_probability=tool_probability,
+                    tags=tags,
+                    enchants=enchants,
                 )
                 weight_sum += chest_count
                 for item_id, value in result.per_item.items():
@@ -218,6 +229,10 @@ def build(
                     second[item_id] = (
                         second.get(item_id, 0.0) + (spread + value * value) * chest_count
                     )
+                for item_id, dist in result.enchanted.items():
+                    bucket = per_enchanted.setdefault(item_id, {})
+                    for eid, amount in dist.items():
+                        bucket[eid] = bucket.get(eid, 0.0) + amount * chest_count
                 assumptions.update(result.assumptions)
                 unsupported.update(result.unsupported)
             if not weight_sum:
@@ -243,6 +258,9 @@ def build(
                 spreads[item_id] = round(math.sqrt(variance) / mean, 6)
             if spreads:
                 value["per_trigger_cv"] = spreads
+            enchanted = _enchanted_value(per_enchanted, scale=1.0 / weight_sum)
+            if enchanted:
+                value["per_trigger_enchanted"] = enchanted
             chests = loot.chests_per_structure
             if chests:
                 value["chests_per_structure"] = chests
@@ -292,11 +310,30 @@ def _table_value(result: TableExpectation, loot: StructureLoot) -> dict:
     spreads = _cv_map(result)
     if spreads:
         value["per_trigger_cv"] = spreads
+    enchanted = _enchanted_value(result.enchanted)
+    if enchanted:
+        value["per_trigger_enchanted"] = enchanted
     if result.assumptions:
         value["assumptions"] = list(result.assumptions)
     if result.unsupported:
         value["unsupported"] = list(result.unsupported)
     return value
+
+
+def _enchanted_value(
+    enchanted: dict[str, dict[str, float]], *, scale: float = 1.0
+) -> dict[str, dict[str, float]]:
+    """附魔变体分布 → 落盘格式（保留 6 位小数、丢掉四舍五入后为 0 的项）。"""
+    out: dict[str, dict[str, float]] = {}
+    for item_id, dist in sorted(enchanted.items()):
+        bucket: dict[str, float] = {}
+        for eid, amount in sorted(dist.items()):
+            rounded = round(amount * scale, 6)
+            if rounded > 0:
+                bucket[eid] = rounded
+        if bucket:
+            out[item_id] = bucket
+    return out
 
 
 def _cv_map(result: TableExpectation) -> dict[str, float]:
@@ -323,6 +360,7 @@ def build_drops(
     provenance: str = "",
     skip: frozenset[str] = frozenset(),
     tags: object | None = None,
+    enchants: object | None = None,
 ) -> tuple[list[WorldStat], dict]:
     """方块 / 生物 / 剪毛 / 刷扫的「一次触发的期望产出」。
 
@@ -361,7 +399,16 @@ def build_drops(
             else table_id
         )
         results = [
-            (condition, expect(table_id, tables, tool_probability=probability, tags=tags))
+            (
+                condition,
+                expect(
+                    table_id,
+                    tables,
+                    tool_probability=probability,
+                    tags=tags,
+                    enchants=enchants,
+                ),
+            )
             for condition, probability in TOOL_VARIANTS
         ]
         present = results[0][1]
@@ -382,6 +429,9 @@ def build_drops(
             spreads = _cv_map(result)
             if spreads:
                 value["per_trigger_cv"] = spreads
+            enchanted = _enchanted_value(result.enchanted)
+            if enchanted:
+                value["per_trigger_enchanted"] = enchanted
             if result.assumptions:
                 value["assumptions"] = list(result.assumptions)
             if result.unsupported:

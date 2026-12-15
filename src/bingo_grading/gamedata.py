@@ -92,10 +92,16 @@ ITEM_CONVERT_SECONDS = 1.0
 # **待实测**：TimingMeasurements 里没有这个场景，暂取 8 秒（与一次合一同量级）。
 ENCHANT_ATTEMPT_SECONDS = 8.0
 
-# 附出精准采集需要的期望尝试次数。
-# **待定**：等级 30 的附魔是三选一，silk touch 不保证出现；这里暂取 3 次
-# 作为「至少试几次」的下界，还没有实测分布。改这个数会直接影响 45 个
-# 精准采集方块的挖矿路线，定值前不要把它当精确值。
+# 附魔台周围的满配书架数与每次点选消耗的青金石。
+# 15 个书架使第三槽的经验等级门槛恒为 30（原版 `getEnchantmentCost`），
+# 第三槽每次消耗 3 级经验与 3 个青金石。
+ENCHANT_TABLE_BOOKSHELVES = 15
+ENCHANT_TABLE_LAPIS_PER_ATTEMPT = 3
+
+# 附出精准采集需要的期望尝试次数：**兜底值**。
+# 正常路径由 `enchantments.load().table_attempts(tool)` 按数据包附魔定义与
+# 原版 `selectEnchantment` 机制算出（铁镐约 5.8 次、钻石镐约 6.4 次）。
+# 附魔数据缺失时退回这个旧的占位值，避免整张动作图算不出成本。
 SILK_TOUCH_ENCHANT_ATTEMPTS = 3.0
 
 # 铁匠台三级的降级链：anvil → chipped_anvil → damaged_anvil。
@@ -481,6 +487,9 @@ VILLAGER_LEVEL_XP = (0.0, 0.0, 10.0, 70.0, 150.0, 250.0)
 #   1 级可以白嫖：没交易过的村民拆掉工作站点再放回去会重新抽报价
 #   （wiki：「a villager with no experience resets its trades periodically」），
 #   而「开始交易」正是锁定报价的那个动作，所以 1 级不需要额外村民。
+#   注意「白嫖」只是不额外造村民：拆放工作站点的时间仍要算，重抽耗时在
+#   `sources/actions/trade.py` 里按`mining_facts.break_seconds(讲台) + PLACE_SECONDS`
+#   乘以期望重抽次数计。
 #   2 级往上不行：升到那一级必须先交易过，报价那时已经锁死
 #   （「Once a player trades with a villager, the villager keeps its
 #   profession permanently and locks in the offered trades」）。

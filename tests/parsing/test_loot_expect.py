@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from bingo_grading.enchantments import EnchantmentCatalog, EnchantmentDef
 from bingo_grading.loot.expect import expect, probability_at_least_once
 from bingo_grading.loot.tables import LootTableError, load
+from bingo_grading.tags import TagSet
 
 
 def write_pack(root: Path, tables: dict[str, dict], namespace: str = "minecraft") -> Path:
@@ -353,3 +355,96 @@ def test_probability_at_least_once() -> None:
     assert probability_at_least_once(0.1, 0) == 0.0
     assert probability_at_least_once(0.0, 10) == 0.0
     assert probability_at_least_once(0.1, 10) == pytest.approx(1 - 0.3679, abs=1e-3)
+
+
+def _mini_enchant_catalog() -> EnchantmentCatalog:
+    defs = {
+        "minecraft:silk": EnchantmentDef(
+            id="minecraft:silk",
+            weight=1,
+            max_level=1,
+            min_cost_base=0,
+            min_cost_per_level=0,
+            max_cost_base=100,
+            max_cost_per_level=0,
+            anvil_cost=1,
+            supported_items=frozenset({"minecraft:pick"}),
+            primary_items=None,
+            exclusive_set=frozenset(),
+        ),
+        "minecraft:other": EnchantmentDef(
+            id="minecraft:other",
+            weight=1,
+            max_level=1,
+            min_cost_base=0,
+            min_cost_per_level=0,
+            max_cost_base=100,
+            max_cost_per_level=0,
+            anvil_cost=1,
+            supported_items=frozenset({"minecraft:pick"}),
+            primary_items=None,
+            exclusive_set=frozenset(),
+        ),
+    }
+    tags = TagSet(
+        by_registry={
+            "minecraft:enchantment": {
+                "minecraft:pool": ("minecraft:silk", "minecraft:other"),
+            }
+        }
+    )
+    return EnchantmentCatalog(defs=defs, enchantable={"minecraft:book": 1}, tags=tags)
+
+
+def test_enchant_randomly_records_variants_and_converts_books(tmp_path: Path) -> None:
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "chests/t": {
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            item(
+                                "minecraft:pick",
+                                functions=[
+                                    {
+                                        "function": "enchant_randomly",
+                                        "options": "#minecraft:pool",
+                                    }
+                                ],
+                            )
+                        ],
+                    },
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            item(
+                                "minecraft:book",
+                                functions=[
+                                    {
+                                        "function": "enchant_randomly",
+                                        "options": "#minecraft:pool",
+                                    }
+                                ],
+                            )
+                        ],
+                    },
+                ]
+            }
+        },
+    )
+    tables = load([pack])
+    catalog = _mini_enchant_catalog()
+    result = expect("minecraft:chests/t", tables, enchants=catalog)
+    # 书被转换成附魔书，不再计成普通书。
+    assert result.per_item["minecraft:enchanted_book"] == pytest.approx(1.0)
+    assert "minecraft:book" not in result.per_item
+    assert result.per_item["minecraft:pick"] == pytest.approx(1.0)
+    # 附魔变体按候选池均分：每个物品各 1/2 概率带 silk。
+    assert result.enchanted["minecraft:pick"]["minecraft:silk"] == pytest.approx(0.5)
+    assert result.enchanted["minecraft:enchanted_book"]["minecraft:silk"] == pytest.approx(0.5)
+    # 不给附魔目录时保持旧口径（只算普通书）。
+    plain = expect("minecraft:chests/t", tables)
+    assert plain.per_item["minecraft:book"] == pytest.approx(1.0)
+    assert not plain.enchanted

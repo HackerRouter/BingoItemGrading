@@ -39,7 +39,7 @@
 | `spawn_distribution` | `biome_weights` | `underground_biome_weights` `water_share` |
 | `biome_patch` | `patch_density` `mean_area` `area_variance` `area_fraction` `vertical_condition_prob` | `patches` `median_area` `max_area` `edge_touch` `neighbors` `autocorr_tier` `reliable` |
 | `biome_profile` | `mean_y` `sections` | `median_y` `min_y` `max_y` `equivalent_chunks` `chunks` `biome_basis` `volume_fraction` |
-| `loot_expectation` | `per_trigger_expected` `trigger` | `table` `chests_per_structure` `structure_frequency` `assumptions` `unsupported` |
+| `loot_expectation` | `per_trigger_expected` `trigger` | `table` `chests_per_structure` `structure_frequency` `per_trigger_cv` `per_trigger_enchanted` `assumptions` `unsupported` |
 | `structure_content` | `source` `containers` `loot_tables` | `templates` `containers_per_start` `loot_tables_per_start` `blocks` `blocks_per_start` `spawners_per_start` `entities_per_start` `by_depth` |
 | `trade_offer` | `offers` `offer_count` | `trades_ref` |
 | `mob_spawn` | `holder` `holder_kind` | `weight` `count_min` `count_max` `category` `requires` `wave` `wave_counts` |
@@ -157,6 +157,8 @@ v3 只改了结构行的形状：`set` 可为 `null`（读不到结构集合表�
 | `section-block-histogram` | `block_density`（维度级，按方块） | 逐区段直方图汇总成「任意方块的每区块数量」，覆盖非矿石方块（粘土、干草块、原木等）。每区块不足 `0.01` 的方块不导入 |
 
 `loot_expectation` **不由采集侧产生**，由本项目的 `bg data loot` 解析战利品表算出（[ADR 0017](adr/0017-loot-expectation-owned-downstream.md)），所以它不出现在采集侧的缺测清单里。
+
+`per_trigger_enchanted` 记录附魔变体（输出物品 → {附魔 ID → 每触发期望件数}）：`enchant_randomly` 按数据包附魔定义的兼容候选**均匀**抽取；`enchant_with_levels` 与附魔台按原版 `selectEnchantment`（固定种子模拟，含 `min_cost`/`max_cost` 与 `weight`）估计；`set_enchantments` 为概率 1。被附魔的 `minecraft:book` 在 `per_trigger_expected` 里改记成 `minecraft:enchanted_book`。
 
 置信度：采集侧自带的 `reliable`（`chunks >= minChunks`）优先于本侧按采样量分级——前者衡量「该群系样本够不够」，后者只衡量「整体样本量大小」。`reliable: false` 一律降为 `low`。
 

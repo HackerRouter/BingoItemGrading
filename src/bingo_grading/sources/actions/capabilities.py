@@ -224,18 +224,32 @@ def _ensure_enchant(
     result: GraphActions,
     once_caps: set[str],
     node: str,
+    block: str | None = None,
 ) -> str | None:
     """把 `enchant:<id>` 前置翻成一次性能力。
 
-    上游的战利品表条件里有 `enchant:minecraft:silk_touch` 这类硬前置，
-    但附魔不是物品。构造表里登记了 `capability:enchant:<id>` 的产出
-    （见 `constructs.ENCHANT_CONSTRUCTS`），这里只负责递归展开与去重。
+    精准采集不再是悬空的全局能力：它绑定到具体工具，并按方块要求归约为
+    `capability:silk_need:<class>:<tier>`（例如石→pickaxe/wood、雪→shovel/wood、
+    不要求正确工具的方块→any/wood）。这样金工具（木级）不会去满足石/铁级方块，
+    且已有更高等级的工具也能泛化满足较低等级需求。
     """
-    cap = f"capability:{node}"
+    if node != "enchant:minecraft:silk_touch":
+        # 其它附魔目前没有消费点；保持旧口径：有构造就展开，没有就记账。
+        cap = f"capability:{node}"
+        if cap in once_caps:
+            return cap
+        if cap not in _constructs.by_product():
+            result.uncovered[f"缺附魔能力建模:{node}"] += 1
+            return None
+        if result.visit is not None:
+            result.visit(cap, 0)
+        once_caps.add(cap)
+        return cap
+    cap = _constructs.silk_need_for_block(block or "", pack=ctx.pack_version())
     if cap in once_caps:
         return cap
     if cap not in _constructs.by_product():
-        result.uncovered[f"缺附魔能力建模:{node}"] += 1
+        result.uncovered[f"缺附魔能力建模:{node}:{block}"] += 1
         return None
     if result.visit is not None:
         result.visit(cap, 0)

@@ -47,10 +47,22 @@ def test_mine_action_carries_the_tool_from_harvest(ctx: CaseContext) -> None:
     mine = next(
         action
         for action in built.actionset().actions
-        if action.action_id.startswith("mine:") and "gold_ore" in action.action_id
+        if action.action_id.startswith("mine:")
+        and action.item == "minecraft:raw_gold"
+        and action.action_id == "mine:vein:gold_ore"
     )
     modes = {req.item: req.mode for req in mine.requires}
     assert modes.get("minecraft:iron_pickaxe") == "once"
+    # 挖金矿方块本身（精准采集）不再挂裸工具，而是按方块需求挂精准采集能力。
+    silk = next(
+        action
+        for action in built.actionset().actions
+        if action.action_id.startswith("mine:")
+        and action.item == "minecraft:gold_ore"
+        and ":silktouch" in action.action_id
+    )
+    silk_req = {req.item: req.mode for req in silk.requires}
+    assert silk_req.get("capability:silk_need:pickaxe:iron") == "once"
 
 
 def test_tool_chain_is_built_from_recipes(toolchain: ActionBundle) -> None:
@@ -106,6 +118,33 @@ def test_expanded_action_ids_are_unique(toolchain: ActionBundle) -> None:
     """同一个物品有多个候选时，动作 ID 必须能区分开。"""
     ids = [action.action_id for action in toolchain.actions]
     assert len(ids) == len(set(ids))
+
+
+@pytest.mark.skipif(not INDEX.exists(), reason=f"缺少来源索引 {INDEX}")
+def test_silk_book_has_lectern_reroll_source(ctx: CaseContext) -> None:
+    """1 级图书管理员拆放讲台重抽精准采集书：计拆放耗时，书价按 12 绿宝石。"""
+    built = actions.build(ctx, "minecraft:clay")
+    rerolls = [
+        action
+        for action in built.actionset().actions
+        if action.action_id.endswith(":book_reroll:silk_touch")
+    ]
+    assert rerolls, "没有生成讲台重抽精准采集书的动作"
+    action = rerolls[0]
+    assert action.item == "capability:enchanted_book:minecraft:silk_touch"
+    reqs = {req.item: req for req in action.requires}
+    assert reqs["minecraft:lectern"].mode == "once"
+    assert reqs["minecraft:emerald"].qty == pytest.approx(12.0, abs=0.01)
+    # 期望 60 次拆放，约 73 秒（讲台破坏 0.9375 + 放下 0.3）。
+    assert action.cost > 50.0
+    # 不建「反复买随机书」路线：被讲台重抽路线完克。
+    random_buys = [
+        a
+        for a in built.actionset().actions
+        if a.action_id.endswith(":silk_book")
+        and a.item == "capability:enchanted_book:minecraft:silk_touch"
+    ]
+    assert not random_buys
 
 
 def test_second_best_chain_is_priced_by_the_engine(toolchain_solved) -> None:

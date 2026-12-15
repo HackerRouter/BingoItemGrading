@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from bingo_grading import gamedata
+from bingo_grading import enchantments as _enchantments
+from bingo_grading import gamedata, mining_facts
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import seconds
 from bingo_grading.plan import Action, Requirement
@@ -134,11 +135,11 @@ def _trade(
             # 不滤掉会在全库构建时直接抛 `ActionError`。
             if float(entry.get("count") or 0) > 0
         ]
-        # 但**数量 0 也可能是价格没解出来**：附魔书那条报价上游给的是
+        # 但**数量 0 也可能是价格没解出来**：附魔书那条报价原来上游给的是
         # `{"count": 0, "id": "minecraft:emerald"}`，真实价格由
-        # `enchant_randomly` 的附魔决定（vanilla 是 5–64，随附魔等级浮动），
-        # 数据里根本没有数值。这种情况不能当「免费」，也不能猜一个数，
-        # 只能记账并让这条报价缺席（同组其它报价照样可用）。
+        # `enchant_randomly` 的附魔决定。现在 RA 带了 `price_model`，统计导入时
+        # 会用附魔数据包算出期望绿宝石价（随机附魔书平均 ~21.2，不是区间中点 35）；
+        # 没有 `price_model` 且数量为 0 时才记账并让这条报价缺席。
         unpriced = sorted(
             {
                 entry["id"]
@@ -158,6 +159,16 @@ def _trade(
             # 「一本书换一本附魔书」的错价，比缺席更糟。记账并跳过这条报价。
             result.uncovered[f"报价对价不完整:{subject}:{'、'.join(unpriced)}"] += 1
             continue
+        # 带 `price_model` 的附魔书交易：绿宝石对价按期望价覆盖（而非 RA 区间中点）。
+        if wants and offer.get("price_model"):
+            expected_price = _offer_price_model_expected(
+                offer, _enchantments.load(ctx.pack_version())
+            )
+            if expected_price is not None:
+                wants = [
+                    (name, expected_price if name == "minecraft:emerald" else qty)
+                    for name, qty in wants
+                ]
         requires = [Requirement(name, qty, MODE_PER_USE) for name, qty in wants]
         if cap:
             requires.append(Requirement(cap, villagers, MODE_ONCE))
@@ -452,6 +463,270 @@ def _emit_training_actions(
         used += 1
     return used
 
+
+
+def _conditional_enchant_probability(
+    offer: dict,
+    catalog: object,
+    enchant_id: str,
+    *,
+    level: int | None = None,
+) -> float:
+    """交易报价的附魔随机规则里，抽到指定附魔（及等级）的概率。
+
+    结构取自 RA `facts/trade.jsonl` 的 `conditional.given_item_modifier`：
+    附魔书交易是 `enchant_randomly`（`only_compatible=false`、`options=#minecraft:tradeable`），
+    少数是 `set_enchantments` 固定附魔或 `enchant_with_levels`。
+
+    `level` 给定表示要求精确等级：`enchant_randomly` 在 `1..maxLevel` 均匀抽等级，
+    所以概率再乘 `1/maxLevel`；`set_enchantments` 比较固定等级。
+    `enchant_with_levels` 暂不支持精确等级筛选（只返回该附魔出现的概率）。
+    """
+    if catalog is None:
+        return 0.0
+    conditional = offer.get("conditional")
+    if not isinstance(conditional, dict):
+        return 0.0
+    modifiers = conditional.get("given_item_modifier")
+    if not isinstance(modifiers, list):
+        return 0.0
+    item_id = str((offer.get("gives") or {}).get("id") or "")
+    for modifier in modifiers:
+        if not isinstance(modifier, dict):
+            continue
+        kind = str(modifier.get("type") or modifier.get("function") or "")
+        if kind.endswith("enchant_randomly"):
+            probs = catalog.random_enchantment_probabilities(
+                options=modifier.get("options"),
+                item_id=item_id,
+                is_book=True,
+                only_compatible=bool(modifier.get("only_compatible", True)),
+            )
+            probability = float(probs.get(enchant_id, 0.0))
+            if probability > 0.0 and level is not None:
+                max_level = int(getattr(catalog, "max_level", lambda _e: 1)(enchant_id))
+                probability /= max(1, max_level)
+            return probability
+        if kind.endswith("set_enchantments"):
+            ench = modifier.get("enchantments")
+            if isinstance(ench, dict) and enchant_id in ench:
+                if level is None:
+                    return 1.0
+                fixed = ench.get(enchant_id)
+                if isinstance(fixed, (int, float)) and int(fixed) == int(level):
+                    return 1.0
+                return 0.0
+        if kind.endswith("enchant_with_levels"):
+            sampler = _enchantments.levels_sampler(modifier.get("levels"))
+            if sampler is None:
+                continue
+            _, probs = catalog.select_distribution(
+                item_id="minecraft:book",
+                cost=sampler,
+                is_book=True,
+                options=modifier.get("options"),
+                trials=_enchantments.DEFAULT_TRIALS,
+                key=f"trade:{modifier.get('levels')!r}",
+            )
+            return float(probs.get(enchant_id, 0.0))
+    return 0.0
+
+
+def _offer_price_model_expected(
+    offer: dict,
+    catalog: object,
+    *,
+    enchant_id: str | None = None,
+    level: int | None = None,
+) -> float | None:
+    """交易报价的 `price_model` 期望绿宝石价。
+
+    - `enchant_id` 给定：一本「指定附魔书」（可选 `level`）的期望单价
+      （精准采集 1 级 → 12）；
+    - `enchant_id` 不给：一本随机附魔书的平均价（26.3 `#minecraft:tradeable`
+      平均 ~21.2，而不是 RA `wants` 区间 5–64 的中点 35）。
+    """
+    if catalog is None:
+        return None
+    price_model = offer.get("price_model")
+    if not isinstance(price_model, dict):
+        return None
+    if enchant_id is not None:
+        method = getattr(catalog, "expected_enchant_price", None)
+        if method is None:
+            return None
+        try:
+            return method(price_model, enchant_id, level=level)
+        except Exception:
+            return None
+    options = (
+        _enchantments.conditional_enchanted_options(offer.get("conditional"))
+        or "#minecraft:tradeable"
+    )
+    method = getattr(catalog, "expected_random_book_price", None)
+    if method is None:
+        return None
+    try:
+        return method(price_model, options=options)
+    except Exception:
+        return None
+
+
+def _lectern_break_seconds(ctx: CaseContext) -> float:
+    """拆一个讲台（图书管理员工作站点）的时间。"""
+    return mining_facts.break_seconds(
+        "minecraft:lectern", pack=ctx.pack_version(), fallback="stone"
+    )
+
+
+def _lectern_reroll_seconds(ctx: CaseContext, placements: float) -> float:
+    """重抽 `placements` 次讲台报价的拆放耗时：每次放下 + 除第一次外每次拆掉。"""
+    placements = max(1.0, float(placements))
+    return (
+        placements * gamedata.PLACE_SECONDS
+        + max(0.0, placements - 1.0) * _lectern_break_seconds(ctx)
+    )
+
+
+def emit_enchanted_book_trade_sources(
+    ctx: CaseContext,
+    result: GraphActions,
+    once_caps: set[str],
+    *,
+    enchant_id: str,
+    target_level: int | None = None,
+) -> int:
+    """任意指定附魔书的「拆放讲台重抽 1 级报价」代价（通用算法）。
+
+    未交易过的 1 级图书管理员拆掉工作站点再放回会重抽全部报价；直到 1 级报价池
+    里的附魔书交易本身就是目标附魔（及目标等级）。通用参数：
+    - `enchant_id`：目标附魔 ID；
+    - `target_level`：精确等级（`None` 表示任意等级）。
+
+    每次放下的概率 = `槽位数/池大小 × 该报价抽到目标附魔（及等级）的概率`；
+    期望放置次数 = `1 / 概率`，拆放耗时按「放下 + 除第一次外拆掉讲台」计。
+    命中后只需买 1 本，绿宝石价用 `price_model` 按目标附魔（等级）算。
+
+    不建「反复买随机附魔书直到抽到目标」的路线：期望 `1 / 概率` 本 × 随机书均价，
+    且要消耗村民库存，被讲台重抽路线完克。
+
+    村庄到达、讲台都是一次性的（`once`），与其它路线共用同一套去重。
+    目前只有精准采集通过 `emit_silk_book_trade_sources` 调用本函数。
+    """
+    capability = _enchantments.enchanted_book_capability(enchant_id, target_level)
+    if capability in once_caps:
+        return 0
+    once_caps.add(capability)
+    catalog = _enchantments.load(ctx.pack_version())
+    made = 0
+    for row in list(ctx.store.rows.values()):
+        if row.stat_type != "trade_offer":
+            continue
+        subject = row.subject or ""
+        profession = subject.split(":")[-1].split("/")[0]
+        level = _trade_level(subject)
+        if profession != "librarian" or level != 1:
+            continue
+        offers = [
+            offer
+            for offer in (row.value.get("offers") or ())
+            if isinstance(offer, dict)
+        ]
+        pool_size = len(
+            {str(offer.get("trade") or i) for i, offer in enumerate(offers)}
+        )
+        if pool_size <= 0:
+            continue
+        cap = _ensure_capability(
+            ctx, result, once_caps, "minecraft:villages", route="surface"
+        )
+        if cap is None:
+            continue
+        slot_probability = min(1.0, gamedata.VILLAGER_TRADE_SLOTS / float(pool_size))
+        for offer in offers:
+            gives = offer.get("gives") or {}
+            if gives.get("id") not in ("minecraft:enchanted_book", "minecraft:book"):
+                continue
+            probability = _conditional_enchant_probability(
+                offer, catalog, enchant_id, level=target_level
+            )
+            if probability <= 0.0:
+                continue
+            entries = _want_entries(offer.get("wants")) + _want_entries(
+                offer.get("additional_wants")
+            )
+            wants = [
+                (str(entry["id"]), float(entry["count"]))
+                for entry in entries
+                if isinstance(entry.get("id"), str)
+                and float(entry.get("count") or 0.0) > 0.0
+            ]
+            if not wants:
+                continue
+            per_roll = slot_probability * probability
+            if per_roll <= 0.0:
+                continue
+            placements = 1.0 / per_roll
+            price_per_book = _offer_price_model_expected(
+                offer, catalog, enchant_id=enchant_id, level=target_level
+            )
+            requires: list[Requirement] = []
+            for name, qty in wants:
+                unit = qty
+                if name == "minecraft:emerald" and price_per_book is not None:
+                    unit = price_per_book
+                requires.append(Requirement(name, unit, MODE_PER_USE))
+            requires.append(Requirement(cap, 1.0, MODE_ONCE))
+            if result.visit is not None:
+                result.visit("minecraft:lectern", 0)
+            requires.append(Requirement("minecraft:lectern", 1.0, MODE_ONCE))
+            reroll_time = _lectern_reroll_seconds(ctx, placements)
+            trade_id = str(offer.get("trade") or "")
+            enchant_name = _short(enchant_id) + (
+                f" {target_level}" if target_level is not None else ""
+            )
+            suffix = (
+                f":book_reroll:{_short(enchant_id)}"
+                + (f"@{target_level}" if target_level is not None else "")
+            )
+            result.emit(
+                Action(
+                    action_id=f"trade:{_short(subject)}:{_short(trade_id)}{suffix}",
+                    item=capability,
+                    cost=seconds(reroll_time),
+                    yields={capability: 1.0},
+                    requires=tuple(requires),
+                    label=(
+                        f"在村庄拆放讲台重抽 1 级图书管理员报价，直到刷出"
+                        f"带{enchant_name}的附魔书"
+                        f"（每次放下概率 {per_roll:.2%}，期望 {placements:.0f} 次；"
+                        f"拆放 {reroll_time:.0f}s，再买 1 本"
+                        + (
+                            f"约 {price_per_book:.0f} 绿宝石"
+                            if price_per_book is not None
+                            else ""
+                        )
+                        + " + 1 书）"
+                    ),
+                    source=f"trade_offer:{subject}",
+                )
+            )
+            made += 1
+    return made
+
+
+def emit_silk_book_trade_sources(
+    ctx: CaseContext,
+    result: GraphActions,
+    once_caps: set[str],
+) -> int:
+    """当前唯一消费者：精准采集附魔书的讲台重抽来源（委托通用算法）。"""
+    return emit_enchanted_book_trade_sources(
+        ctx,
+        result,
+        once_caps,
+        enchant_id=_enchantments.SILK_TOUCH_ID,
+    )
 
 
 # `minecraft:smith` 不是独立职业，而是 toolsmith / weaponsmith 的公共报价集——

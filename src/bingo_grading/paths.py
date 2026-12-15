@@ -190,6 +190,19 @@ def tag_facts(pack: str, override: str | None = None) -> Resolved:
     return Resolved(resolved.path / "facts" / "tag.jsonl", resolved.layer)
 
 
+def components_facts(pack: str, override: str | None = None) -> Resolved:
+    """上游 `facts/components.jsonl`（物品数据组件：附魔能力、堆叠上限等）。
+
+    附魔概率需要物品的 `minecraft:enchantable.value`（书是 1，铁镐 14）。
+    """
+    if override:
+        return Resolved(Path(override), OVERRIDE)
+    resolved = recipe_analysis(pack)
+    if resolved.layer == MISSING:
+        return resolved
+    return Resolved(resolved.path / "facts" / "components.jsonl", resolved.layer)
+
+
 def mining_facts(pack: str, override: str | None = None) -> Resolved:
     """上游 `facts/mining.jsonl`（方块硬度 + `requires_correct_tool`）。"""
     if override:

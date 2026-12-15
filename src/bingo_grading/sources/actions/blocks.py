@@ -144,7 +144,16 @@ def _block(
         if made_crop:
             return None
     entries = float(record.yield_per_trigger or 1.0)
-    tool_requires = _ensure_tool(ctx, result, once_caps, block)
+    # 精准采集记录的工具由能力自带（能力按具体工具与方块要求归约）。
+    # 若这里还照旧挂最弱工具，就会要求「木镐 + 铁镐能力」两把工具重复付费。
+    enchant_nodes = [
+        node
+        for node in record.prereq
+        if isinstance(node, str) and node.startswith("enchant:")
+    ]
+    tool_requires = (
+        () if enchant_nodes else _ensure_tool(ctx, result, once_caps, block)
+    )
     # 同一方块同一物品可能有多条记录，只差硬前置（树叶：剪刀 / 精准采集）。
     # 动作 ID 里不带前置就会撞成「同 ID 同物品 → 第二条被跳过」，两条路线只剩先
     # 访问到的那条。这里把前置写进 ID，让它们各自留在图上由引擎比价。
@@ -170,6 +179,11 @@ def _block(
         if not isinstance(node, str):
             continue
         if node.startswith("tool:"):
+            if enchant_nodes:
+                # 精准采集记录里的工具要求已由 `enchant:` 能力吸收（能力按具体工具
+                # 与方块要求归约）；这里再挂一次 loot 记录里的工具（如选矿表里的
+                # 铜镐/石镐）会变成「精准采集能力 + 额外一把镐」重复付费。
+                continue
             item = node[len("tool:"):]
             # 战利品表里写的是工具类别时（`tool:minecraft:axe`），换成具体物品；
             # 直接当前置会指向不存在的 `minecraft:axe`，`settle_prereqs` 会报缺生产者。
@@ -183,7 +197,7 @@ def _block(
             extra_requires.append(Requirement(item, 1.0, MODE_ONCE))
             seen_tools.add(item)
         elif node.startswith("enchant:"):
-            cap = _ensure_enchant(ctx, result, once_caps, node)
+            cap = _ensure_enchant(ctx, result, once_caps, node, block)
             if cap is not None:
                 extra_requires.append(Requirement(cap, 1.0, MODE_ONCE))
     block_requires = tool_requires + tuple(extra_requires)

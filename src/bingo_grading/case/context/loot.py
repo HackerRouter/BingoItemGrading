@@ -50,6 +50,33 @@ class LootMixin:
             f"{subject}[{row.condition}]",
         )
 
+    def loot_enchanted_all(
+        self,
+        subject: str,
+        *,
+        dimension: str | None = None,
+        condition: str = "tools=tools=present",
+    ) -> dict[str, dict[str, float]]:
+        """某结构/表的整份每箱附魔变体期望。
+
+        返回 `输出物品 → {附魔 ID → 每触发期望件数}`；旧统计行没有这个字段时返回空字典。
+        """
+        row = self._loot_row(subject, dimension, condition)
+        if row is None:
+            return {}
+        raw = row.value.get("per_trigger_enchanted") or {}
+        out: dict[str, dict[str, float]] = {}
+        for item_id, dist in raw.items():
+            if not isinstance(dist, dict):
+                continue
+            bucket: dict[str, float] = {}
+            for eid, amount in dist.items():
+                if isinstance(amount, (int, float)) and amount > 0:
+                    bucket[str(eid)] = float(amount)
+            if bucket:
+                out[str(item_id)] = bucket
+        return out
+
     def loot_cv(
         self,
         subject: str,

@@ -19,7 +19,7 @@ from .graph import GraphActions
 from .loot import _loot, _suspicious
 from .mobs import _mob, _shear
 from .structures import _structure_batches
-from .trade import _trade
+from .trade import _trade, emit_silk_book_trade_sources
 from .transmute import _placeholder_variants, _transform_sources
 
 
@@ -79,6 +79,10 @@ def build(
             return
         visiting.append(item)
         try:
+            # 0. 精准采集附魔书：村民交易来源依赖交易报价与村民等级能力，
+            # 不能写进静态构造表，在这里按能力名展开（`once_caps` 保证只展开一次）。
+            if item == _constructs.SILK_BOOK:
+                emit_silk_book_trade_sources(ctx, result, once_caps)
             # 1. 构造（`capability:` 不是物品，索引里没有它）
             for construct in _constructs.by_product().get(item, ()):
                 _emit_construct(construct, ctx, result, visit, depth)

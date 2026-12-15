@@ -147,6 +147,10 @@ STAT_VALUE_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
             # 每件物品一次触发的相对标准差（`sd / mean`）。来源是战利品表的
             # `rolls` 分布 / 条目权重 / `set_count` 分布；缺省即「按确定量处理」。
             "per_trigger_cv",
+            # 附魔变体：输出物品 → {附魔 ID → 每次触发带此附魔的期望件数}。
+            # 来自战利品表的 `enchant_randomly` / `enchant_with_levels` /
+            # `set_enchantments`，概率由数据包附魔定义与原版选择规则算出。
+            "per_trigger_enchanted",
             "assumptions",
             "unsupported",
             "variant_breakdown",

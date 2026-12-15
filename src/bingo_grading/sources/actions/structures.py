@@ -7,6 +7,7 @@ import math
 from bingo_grading import gamedata
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import seconds
+from bingo_grading.enchantments import silk_loot_capability_yields
 from bingo_grading.plan import Action, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 
@@ -71,6 +72,16 @@ def _structure_batches(
             "expected": {
                 item: float(amount) for item, amount in expected.items() if amount > 0
             },
+            # 附魔变体：输出物品 → {附魔 ID → 每触发期望件数}。
+            "enchanted": {
+                item: {
+                    eid: float(amount)
+                    for eid, amount in (dist or {}).items()
+                    if isinstance(amount, (int, float)) and amount > 0
+                }
+                for item, dist in (row.value.get("per_trigger_enchanted") or {}).items()
+                if isinstance(dist, dict)
+            },
             # 每箱产出的相对标准差，用来把一趟的产出方差拼起来。
             "cv": {
                 item: float(value)
@@ -129,6 +140,10 @@ def _structure_batches(
                 cv = data["cv"].get(item, 0.0)
                 if cv:
                     spread[item] = spread.get(item, 0.0) + count * (cv * amount) ** 2
+            for capability, amount in silk_loot_capability_yields(
+                data.get("enchanted", {}), scale=count
+            ).items():
+                yields[capability] = yields.get(capability, 0.0) + amount
         # 代码塞进结构的物品（末地船的鞘翅）：按「每处几个载体」并进这一趟。
         gadgets: list[str] = []
         for _marker, (gset, carrier, per_carrier, gitem) in GADGET_SOURCES.items():
@@ -145,7 +160,12 @@ def _structure_batches(
         travel = result.bundle.provenance.get(f"travel:{structure}")
         travel_cost = travel.value if travel is not None else 0.0
         opened = chests.value * gamedata.CHEST_SECONDS
-        primary = max(yields, key=lambda name: yields[name])
+        # 主产物只从普通物品里选：精准采集能力是附带产出。
+        primary = max(
+            (name for name in yields if not name.startswith("capability:")),
+            key=lambda name: yields[name],
+            default=max(yields, key=lambda name: yields[name]),
+        )
         # 一趟的产出方差 → 成本 cv：`cv_趟 · √(每趟件数)`（同 `common.cost_cv`）。
         # 批量主产物也能用：消费者会再除一次单价，两边的 μ 相互抵消。
         mean = yields[primary]

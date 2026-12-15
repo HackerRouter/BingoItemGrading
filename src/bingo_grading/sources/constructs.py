@@ -43,8 +43,10 @@ capability:igniter
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
+from bingo_grading import enchantments as _enchantments
 from bingo_grading import gamedata
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 
@@ -229,30 +231,186 @@ CASTING: Construct = Construct(
     source="game_rule:cast:obsidian",
 )
 
-# 精准采集：`enchant:minecraft:silk_touch` 是**硬前置**，但附魔本身不是物品。
-# 这里把它建成一个能力，输入是附魔台（可复用，`once`）、青金石与附魔尝试时间。
-# 工具本身由记录里的 `tool:` 前置单独给（`_ensure_tool`），本能力只表示
-# 「已经有一把带精准采集的工具」。
-SILK_TOUCH = "capability:enchant:minecraft:silk_touch"
-ENCHANT_CONSTRUCTS: tuple[Construct, ...] = (
-    Construct(
-        id="enchant:silk_touch",
-        product=SILK_TOUCH,
+# 精准采集：`enchant:minecraft:silk_touch` 是**硬前置**，但附魔本身不是物品，
+# 而且精准采集只对**具体工具**有意义——金斧上的精准采集处理不了需要铁镐的方块。
+#
+# 能力分三层：
+#   `capability:silk_tool:<tool>`   — 「这一把具体工具带精准采集」；
+#   `capability:silk_need:<class>:<tier>` — 「有一把满足类别/等级需求的精准采集工具」，
+#                                       由具体工具能力零成本泛化而来（低需求也能用高等级工具）；
+#   `capability:enchanted_book:minecraft:silk_touch` — 精准采集附魔书，供铁砧路线消耗。
+#
+# 来源也分开：
+# - 箱子：开箱动作的 `yields` 直接给 `capability:silk_tool:<tool>`（金工具来自
+#   废弃传送门等）或 `capability:enchanted_book:*`（宝箱里的精准采集附魔书）；
+# - 附魔台：常规路线只考虑铁/钻石工具（玩家通常给铁镐及以上附魔），
+#   输入工具 + 附魔台 + 15 书架（均 `once`）+ 期望次数 × 3 青金石（`per_use`），
+#   期望次数由 `enchantments` 按原版附魔台机制（15 书架、第三槽、30 级门槛）算出；
+# - 铁砧：精准采集附魔书 + 工具 + 铁砧（工具/铁砧 `once`，书 `per_use`）；
+# - 村民交易：`capability:enchanted_book:*` 的交易来源在 `build.visit` 里展开（需要访问
+#   报价与村民等级能力，不能写进静态构造表）。
+#
+# 经验等级成本未建模：附魔台只记 30 级门槛与 3 青金石，铁砧只记一次操作时间。
+
+
+def _silk_table_attempts(tool_item: str) -> float:
+    """附魔台反复附魔直到出精准采集的期望尝试次数（原版机制模拟）。"""
+    try:
+        catalog = _enchantments.load()
+        attempts = catalog.table_attempts(
+            tool_item,
+            _enchantments.SILK_TOUCH_ID,
+            bookshelves=gamedata.ENCHANT_TABLE_BOOKSHELVES,
+            slot=2,
+        )
+    except Exception:
+        attempts = math.inf
+    if not math.isfinite(attempts) or attempts <= 0:
+        return gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS
+    return attempts
+
+
+def _silk_need_constructs() -> list[Construct]:
+    """具体工具能力 → 各类「需求能力」的零成本泛化。"""
+    out: list[Construct] = []
+    for tool_item, tool_class, tool_tier in _enchantments.SILK_TOOL_SPECS:
+        tool_cap = _enchantments.silk_tool_capability(tool_item)
+        short = tool_item.split(":", 1)[-1]
+        for need_class in (tool_class, "any"):
+            for need_tier in _enchantments.SILK_TOOL_TIERS:
+                if _enchantments.TIER_RANK[need_tier] > _enchantments.TIER_RANK[tool_tier]:
+                    continue
+                need_cap = _enchantments.silk_need_capability(need_class, need_tier)
+                out.append(
+                    Construct(
+                        id=f"capability:silk_need:{need_class}:{need_tier}@{short}",
+                        product=need_cap,
+                        amount=1.0,
+                        inputs=((tool_cap, 1.0),),
+                        seconds=0.0,
+                        label=f"已有精准采集工具 {short}，满足 {need_class}/{need_tier} 的采集需求",
+                        source="game_rule",
+                    )
+                )
+    return out
+
+
+ENCHANTING_SETUP = "capability:enchanting_setup"
+
+
+def _enchanting_setup_construct() -> Construct:
+    """附魔台 + 15 个书架的一次性摆放。
+
+    单独建成能力是为了让多个工具的附魔台路线共享同一套设备（`once` 去重），
+    并且满足「`once` 前置数量恒为 1」的不变量：书架 15 个作为 `per_use`
+    挂在 setup 动作上（setup 只需 1 次），消费方只引用这个能力。
+    """
+    return Construct(
+        id="capability:enchanting_setup",
+        product=ENCHANTING_SETUP,
         amount=1.0,
         inputs=(
             ("minecraft:enchanting_table", 1.0),
-            ("minecraft:lapis_lazuli", 3.0 * gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS),
+            ("minecraft:bookshelf", float(gamedata.ENCHANT_TABLE_BOOKSHELVES)),
         ),
         once_inputs=("minecraft:enchanting_table",),
-        seconds=gamedata.ENCHANT_ATTEMPT_SECONDS * gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS,
+        seconds=0.0,
         label=(
-            "摆附魔台、反复附魔直到出精准采集"
-            f"（按 {gamedata.SILK_TOUCH_ENCHANT_ATTEMPTS:g} 次尝试、"
-            f"每次 3 青金石 + {gamedata.ENCHANT_ATTEMPT_SECONDS:g}s 计）"
+            f"摆好附魔台与 {gamedata.ENCHANT_TABLE_BOOKSHELVES} 个书架"
+            f"（15 书架使第三槽恒为 30 级门槛）"
         ),
         source="game_rule",
-    ),
+    )
+
+
+def _silk_source_constructs() -> list[Construct]:
+    """附魔台 / 铁砧给铁、钻石工具上精准采集的构造。"""
+    out: list[Construct] = []
+    route_tools = [
+        spec
+        for spec in _enchantments.SILK_TOOL_SPECS
+        if spec[2] in ("iron", "diamond")
+    ]
+    for tool_item, _tool_class, _tool_tier in route_tools:
+        short = tool_item.split(":", 1)[-1]
+        product = _enchantments.silk_tool_capability(tool_item)
+        attempts = _silk_table_attempts(tool_item)
+        lapis = gamedata.ENCHANT_TABLE_LAPIS_PER_ATTEMPT * attempts
+        out.append(
+            Construct(
+                id=f"enchant:{short}:table:silk_touch",
+                product=product,
+                amount=1.0,
+                inputs=(
+                    (tool_item, 1.0),
+                    (ENCHANTING_SETUP, 1.0),
+                    ("minecraft:lapis_lazuli", lapis),
+                ),
+                once_inputs=(tool_item, ENCHANTING_SETUP),
+                seconds=attempts * gamedata.ENCHANT_ATTEMPT_SECONDS,
+                label=(
+                    f"摆附魔台 + {gamedata.ENCHANT_TABLE_BOOKSHELVES} 个书架，"
+                    f"拿 {short} 反复附魔直到出精准采集"
+                    f"（原版机制期望 {attempts:.1f} 次，每次 "
+                    f"{gamedata.ENCHANT_TABLE_LAPIS_PER_ATTEMPT:g} 青金石"
+                    f" + {gamedata.ENCHANT_ATTEMPT_SECONDS:g}s；经验等级成本未建模）"
+                ),
+                source="game_rule",
+            )
+        )
+        out.append(
+            Construct(
+                id=f"enchant:{short}:anvil:silk_touch",
+                product=product,
+                amount=1.0,
+                inputs=(
+                    (tool_item, 1.0),
+                    (_enchantments.SILK_BOOK_CAPABILITY, 1.0),
+                    ("minecraft:anvil", 1.0),
+                ),
+                once_inputs=(tool_item, "minecraft:anvil"),
+                seconds=gamedata.ANVIL_USE_SECONDS,
+                label=(
+                    f"拿精准采集附魔书在铁砧上给 {short} 附魔"
+                    f"（{gamedata.ANVIL_USE_SECONDS:g}s；经验等级成本未建模）"
+                ),
+                source="game_rule",
+            )
+        )
+    return out
+
+
+SILK_BOOK = _enchantments.SILK_BOOK_CAPABILITY
+
+ENCHANT_CONSTRUCTS: tuple[Construct, ...] = (
+    (_enchanting_setup_construct(),)
+    + tuple(_silk_need_constructs())
+    + tuple(_silk_source_constructs())
 )
+
+
+def silk_need_for_block(block: str, *, pack: str | None = None) -> str:
+    """方块在精准采集下需要的工具能力键。
+
+    依据与 `mining_facts.tool_for` 同一套方块属性：
+    - `needs_*_tool` 的材质等级（stone/iron/diamond）给出最低材质；
+    - 要求正确工具且有工具类别时，类别必须匹配（雪→锹、石→镐）；
+    - 不要求正确工具（或没有类别）时，任何精准采集工具都可用（`any`）。
+    金工具的挖掘等级等同木（`wood`），所以石/铁级方块用不了箱子里的金镐。
+    """
+    from bingo_grading import mining_facts
+
+    info = mining_facts.load(pack).of(block)
+    tier = (
+        info.min_material
+        if info.min_material in _enchantments.SILK_TOOL_TIERS
+        else "wood"
+    )
+    if info.requires_correct_tool and info.tool_class in _enchantments.SILK_TOOL_CLASSES:
+        tool_class = info.tool_class
+    else:
+        tool_class = "any"
+    return _enchantments.silk_need_capability(tool_class, tier)
 
 LAVA_BUCKET = "minecraft:lava_bucket"
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from bingo_grading.enchantments import EnchantmentCatalog, EnchantmentDef
 from bingo_grading.loot.expect import expect
 from bingo_grading.loot.tables import load
 from bingo_grading.stats.importers import structure as structure_import
@@ -344,6 +345,69 @@ def test_trade_count_range_takes_midpoint(tmp_path: Path) -> None:
     assert len(rows) == 1
     offer = rows[0].value["offers"][0]
     assert offer["wants"][0] == {"id": "minecraft:emerald", "count": 35}
+
+
+def test_trade_price_model_replaces_range_midpoint(tmp_path: Path) -> None:
+    """有 `price_model` 的附魔书报价用附魔公式算期望，不再取区间中点 35。"""
+    catalog = EnchantmentCatalog(
+        defs={
+            "minecraft:silk_touch": EnchantmentDef(
+                id="minecraft:silk_touch",
+                weight=1,
+                max_level=1,
+                min_cost_base=0,
+                min_cost_per_level=0,
+                max_cost_base=100,
+                max_cost_per_level=0,
+                anvil_cost=1,
+                supported_items=frozenset(),
+                primary_items=None,
+                exclusive_set=frozenset(),
+            )
+        },
+        tags=TagSet(
+            by_registry={
+                "minecraft:enchantment": {
+                    "minecraft:tradeable": ("minecraft:silk_touch",),
+                }
+            }
+        ),
+    )
+    facts = tmp_path / "trade.jsonl"
+    facts.write_text(
+        _trade_row(
+            {
+                "layer": "offer",
+                "profession": "librarian",
+                "trade": "minecraft:librarian/1/emerald_and_book_enchanted_book",
+                "wants": [{"id": "minecraft:emerald", "count": {"min": 5, "max": 64}}],
+                "additional_wants": [{"id": "minecraft:book", "count": 1}],
+                "gives": {"id": "minecraft:enchanted_book", "count": 1},
+                "conditional": {
+                    "given_item_modifier": [
+                        {
+                            "type": "minecraft:enchant_randomly",
+                            "options": "#minecraft:tradeable",
+                        }
+                    ]
+                },
+                "price_model": {
+                    "kind": "enchant_randomly",
+                    "clamp": 64,
+                    "doubled_by": "minecraft:double_trade_price",
+                },
+                "meta": {"max_uses": 12},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rows, _report = trade_import.build(
+        facts_path=facts, pack_version="test", tags=None, enchants=catalog
+    )
+    assert len(rows) == 1
+    offer = rows[0].value["offers"][0]
+    # 精准采集 1 级：2 + (5+10-1)/2 + 3 = 12
+    assert offer["wants"][0] == {"id": "minecraft:emerald", "count": 12.0}
 
 
 def test_trade_set_without_tags_is_reported(tmp_path: Path) -> None:

@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 from datapack_canon.pack.loot import Entry, Table, local_id, normalize_table
 
+from ..enchantments import DEFAULT_TRIALS, levels_sampler
 from .tables import LootTableSet
 
 # 无附魔时的加成等级索引。
@@ -108,6 +109,10 @@ class TableExpectation:
     total_items: float = 0.0
     # 求值时的工具条概率。1.0 = 带工具，0.0 = 徒手。
     tool_probability: float = 1.0
+    # 附魔变体：`输出物品 → {附魔 ID → 每次触发带此附魔的期望件数}`。
+    # 附魔书（`book` + 附魔函数）的输出物品是 `minecraft:enchanted_book`。
+    # **不进 `as_dict`**（与 `variance` 同口径：落盘字段由统计导出一方决定）。
+    enchanted: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def as_dict(self, digits: int = 4) -> dict:
         return {
@@ -126,12 +131,20 @@ class TableExpectation:
 class _Ctx:
     """递归求值的上下文，收集近似与不支持项。"""
 
-    def __init__(self, tool_probability: float = 1.0, tags: object | None = None) -> None:
+    def __init__(
+        self,
+        tool_probability: float = 1.0,
+        tags: object | None = None,
+        enchants: object | None = None,
+    ) -> None:
         self.assumptions: set[str] = set()
         self.unsupported: set[str] = set()
         self.tool_probability = tool_probability
         # `tags` 是 `bingo_grading.tags.TagSet`；`None` 表示没有标签数据，`tag` 条目仍按未展开处理。
         self.tags = tags
+        # `enchants` 是 `bingo_grading.enchantments.EnchantmentCatalog`；
+        # `None` 表示不做附魔变体统计（老行为，只算普通物品期望）。
+        self.enchants = enchants
         if tool_probability >= 1.0:
             self.assumptions.add("工具条件按「玩家持有该工具」计为 1.0")
         elif tool_probability <= 0.0:
@@ -499,6 +512,133 @@ def _add(target: dict[str, float], item: str, amount: float) -> None:
         target[item] = target.get(item, 0.0) + amount
 
 
+ENCHANT_FUNCTIONS = (
+    "minecraft:enchant_randomly",
+    "minecraft:enchant_with_levels",
+    "minecraft:set_enchantments",
+)
+
+
+def _merge_enchant_probs(acc: dict[str, float], probs: dict[str, float]) -> None:
+    """多个附魔函数并存时按「至少一个给出该附魔」合并（1 − Π(1−p)）。"""
+    for eid, p in probs.items():
+        if p <= 0:
+            continue
+        current = acc.get(eid, 0.0)
+        acc[eid] = 1.0 - (1.0 - current) * (1.0 - p)
+
+
+def _combine_success(current: float, fn_success: float) -> float:
+    return 1.0 - (1.0 - current) * (1.0 - fn_success)
+
+
+def _enchant_variant_probs(
+    entry: Entry, item_id: str, ctx: _Ctx
+) -> tuple[float, dict[str, float]]:
+    """一个条目上的附魔函数 → `(成功附魔概率, {附魔: 无条件出现概率})`。
+
+    * `enchant_randomly`：候选集合内均匀抽一个（书不筛兼容）；
+    * `enchant_with_levels`：按原版 `selectEnchantment` 模拟（与物品的
+      `minecraft:enchantable` 值、等级分布和候选池有关）；
+    * `set_enchantments`：固定附魔，概率 1。
+
+    "无条件出现概率" 指一次产出该物品时它带某附魔的概率，已经包含
+    「本次没有产出附魔」的情形，期望件数直接乘它。
+    """
+    catalog = ctx.enchants
+    if catalog is None:
+        return 0.0, {}
+    is_book = entry.name == "minecraft:book"
+    success = 0.0
+    probs: dict[str, float] = {}
+    for modifier in entry.functions:
+        if not isinstance(modifier, dict):
+            continue
+        kind = _fn_type(modifier)
+        if kind not in ENCHANT_FUNCTIONS:
+            continue
+        if kind == "minecraft:enchant_randomly":
+            option_probs = catalog.random_enchantment_probabilities(
+                options=modifier.get("options"),
+                item_id=item_id,
+                is_book=is_book,
+                only_compatible=bool(modifier.get("only_compatible", True)),
+            )
+            if not option_probs:
+                ctx.skip("enchant_randomly 没有可用附魔")
+                continue
+            ctx.assume("附魔概率按数据包附魔定义计算（enchant_randomly 均匀抽取）")
+            _merge_enchant_probs(probs, option_probs)
+            success = _combine_success(success, 1.0)
+        elif kind == "minecraft:enchant_with_levels":
+            sampler = levels_sampler(modifier.get("levels"))
+            if sampler is None:
+                ctx.skip(
+                    f"enchant_with_levels 的 levels 无法解析：{modifier.get('levels')!r}"
+                )
+                continue
+            fn_success, fn_probs = catalog.select_distribution(
+                item_id=item_id,
+                cost=sampler,
+                is_book=is_book,
+                options=modifier.get("options"),
+                trials=DEFAULT_TRIALS,
+                key=f"with_levels:{modifier.get('levels')!r}",
+            )
+            ctx.assume("附魔概率按原版 selectEnchantment 模拟估计（固定种子）")
+            if fn_success > 0.0:
+                _merge_enchant_probs(probs, fn_probs)
+            success = _combine_success(success, fn_success)
+        elif kind == "minecraft:set_enchantments":
+            ench = modifier.get("enchantments")
+            if isinstance(ench, dict) and ench:
+                fn_probs = {
+                    str(name): 1.0 for name in ench if isinstance(name, str)
+                }
+                _merge_enchant_probs(probs, fn_probs)
+                success = _combine_success(success, 1.0)
+    if not probs and success <= 0.0:
+        return 0.0, {}
+    return success, probs
+
+
+def _record_enchant_distribution(
+    enchanted: dict[str, dict[str, float]],
+    output_item: str,
+    amount: float,
+    probs: dict[str, float],
+) -> None:
+    if amount <= 0 or not probs:
+        return
+    bucket = enchanted.setdefault(output_item, {})
+    for eid, p in probs.items():
+        if p > 0:
+            bucket[eid] = bucket.get(eid, 0.0) + amount * p
+
+
+def _apply_item_enchants(
+    entry: Entry,
+    item_id: str,
+    amount: float,
+    ctx: _Ctx,
+    out: dict[str, float],
+    enchanted: dict[str, dict[str, float]],
+) -> None:
+    """把物品条目上的附魔变体记进 `enchanted`；`book` 转成 `enchanted_book`。"""
+    success, probs = _enchant_variant_probs(entry, item_id, ctx)
+    if not probs:
+        return
+    is_book = item_id == "minecraft:book"
+    output_item = "minecraft:enchanted_book" if is_book else item_id
+    if is_book and success > 0.0:
+        converted = amount * success
+        _add(out, item_id, -converted)
+        if out.get(item_id, 0.0) <= 1e-12:
+            out.pop(item_id, None)
+        _add(out, output_item, converted)
+    _record_enchant_distribution(enchanted, output_item, amount, probs)
+
+
 def _only_subject_attributes(children: tuple[Entry, ...]) -> bool:
     """这些互斥分支是不是**只**靠主体属性区分（变种、方块状态、击杀者）。"""
     if len(children) < 2:
@@ -524,6 +664,7 @@ def _entry_contribution(
     apply_conditions: bool = True,
     var: dict[str, float] | None = None,
     select_prob: float = 1.0,
+    enchanted: dict[str, dict[str, float]] | None = None,
 ) -> tuple[dict[str, float], float]:
     """一个条目在「被选中概率为 share」时的贡献：`(每物品期望, 总件数)`。
 
@@ -560,6 +701,8 @@ def _entry_contribution(
             var_add = share * _count_variance(entry.functions, ctx)
             var_add += share * (1.0 - select_prob) * mean_count * mean_count
             _add(var, entry.name, max(0.0, var_add))
+        if enchanted is not None and ctx.enchants is not None and entry.functions:
+            _apply_item_enchants(entry, entry.name, amount, ctx, out, enchanted)
         return out, total
 
     if entry.kind == "loot_table":
@@ -570,28 +713,50 @@ def _entry_contribution(
                 ctx.skip(f"嵌套表不存在：{name}")
                 return out, total
             child_var: dict[str, float] = {}
+            child_enchanted: dict[str, dict[str, float]] = {}
             nested_out, nested_total = _table_contribution(
-                nested, ctx, tables, depth + 1, var=child_var if var is not None else None
+                nested,
+                ctx,
+                tables,
+                depth + 1,
+                var=child_var if var is not None else None,
+                enchanted=child_enchanted if enchanted is not None else None,
             )
             for item, value in nested_out.items():
                 _add(out, item, value * share)
             if var is not None:
                 for item, value in child_var.items():
                     _add(var, item, value * share)
+            if enchanted is not None:
+                for item, dist in child_enchanted.items():
+                    bucket = enchanted.setdefault(item, {})
+                    for eid, value in dist.items():
+                        bucket[eid] = bucket.get(eid, 0.0) + value * share
             return out, nested_total * share
         inline = entry.inline_table
         if inline is not None:
             # `equipment/*` 把表直接写在 `value` 里，没有表 ID。
             nested = normalize_table(inline, "<inline>")
             child_var: dict[str, float] = {}
+            child_enchanted: dict[str, dict[str, float]] = {}
             nested_out, nested_total = _table_contribution(
-                nested, ctx, tables, depth + 1, var=child_var if var is not None else None
+                nested,
+                ctx,
+                tables,
+                depth + 1,
+                var=child_var if var is not None else None,
+                enchanted=child_enchanted if enchanted is not None else None,
             )
             for item, value in nested_out.items():
                 _add(out, item, value * share)
             if var is not None:
                 for item, value in child_var.items():
                     _add(var, item, value * share)
+            if enchanted is not None:
+                for item, dist in child_enchanted.items():
+                    bucket = enchanted.setdefault(item, {})
+                    for eid, value in dist.items():
+                        bucket[eid] = bucket.get(eid, 0.0) + value * share
             return out, nested_total * share
         ctx.skip("嵌套表条目缺表 ID")
         return out, total
@@ -600,7 +765,14 @@ def _entry_contribution(
         # 全部子条目都给，按权重分摊没有意义，各自按 share 计。
         for child in entry.children:
             child_out, child_total = _entry_contribution(
-                child, share, ctx, tables, depth + 1, var=var, select_prob=select_prob
+                child,
+                share,
+                ctx,
+                tables,
+                depth + 1,
+                var=var,
+                select_prob=select_prob,
+                enchanted=enchanted,
             )
             for item, value in child_out.items():
                 _add(out, item, value)
@@ -619,8 +791,15 @@ def _entry_contribution(
             ctx.assume("互斥分支只按主体属性区分，按「目标就是那一种」各计 1.0")
             for child in entry.children:
                 child_out, child_total = _entry_contribution(
-                    child, share, ctx, tables, depth + 1, apply_conditions=False,
-                    var=var, select_prob=1.0,
+                    child,
+                    share,
+                    ctx,
+                    tables,
+                    depth + 1,
+                    apply_conditions=False,
+                    var=var,
+                    select_prob=1.0,
+                    enchanted=enchanted,
                 )
                 for item, value in child_out.items():
                     _add(out, item, value)
@@ -634,8 +813,15 @@ def _entry_contribution(
             effective = remaining * probability
             if effective:
                 child_out, child_total = _entry_contribution(
-                    child, effective, ctx, tables, depth + 1, apply_conditions=False,
-                    var=var, select_prob=probability,
+                    child,
+                    effective,
+                    ctx,
+                    tables,
+                    depth + 1,
+                    apply_conditions=False,
+                    var=var,
+                    select_prob=probability,
+                    enchanted=enchanted,
                 )
                 for item, value in child_out.items():
                     _add(out, item, value)
@@ -661,6 +847,8 @@ def _entry_contribution(
                 var_add = (share / len(members)) * _count_variance(entry.functions, ctx)
                 var_add += (share / len(members)) * (1.0 - 1.0 / len(members)) * mean_count * mean_count
                 _add(var, member, max(0.0, var_add))
+            if enchanted is not None and ctx.enchants is not None and entry.functions:
+                _apply_item_enchants(entry, member, amount, ctx, out, enchanted)
         return out, total
 
     if entry.kind == "dynamic":
@@ -677,6 +865,7 @@ def _table_contribution(
     tables: LootTableSet,
     depth: int = 0,
     var: dict[str, float] | None = None,
+    enchanted: dict[str, dict[str, float]] | None = None,
 ) -> tuple[dict[str, float], float]:
     out: dict[str, float] = {}
     total = 0.0
@@ -694,8 +883,14 @@ def _table_contribution(
             weight_share = entry.weight / weights
             share = rolls * pool_probability * weight_share
             entry_out, entry_total = _entry_contribution(
-                entry, share, ctx, tables, depth,
-                var=var, select_prob=pool_probability * weight_share,
+                entry,
+                share,
+                ctx,
+                tables,
+                depth,
+                var=var,
+                select_prob=pool_probability * weight_share,
+                enchanted=enchanted,
             )
             for item, value in entry_out.items():
                 _add(out, item, value)
@@ -710,17 +905,23 @@ def expect(
     *,
     tool_probability: float = 1.0,
     tags: object | None = None,
+    enchants: object | None = None,
 ) -> TableExpectation:
     """求一张表的期望产出。
 
     `tool_probability` 是「带工具」的成立概率：1.0 = 带剪刀/精准采集，
     0.0 = 徒手。两种都要算，因为它们给出不同的结果（见模块 docstring）。
     `tags` 是 `bingo_grading.tags.TagSet`，给了才能展开 `tag` 条目。
+    `enchants` 是 `bingo_grading.enchantments.EnchantmentCatalog`，给了才统计
+    附魔变体（`enchanted`）并把被附魔的书记成 `enchanted_book`；不给则保持老口径。
     """
     table = tables.require(table_id)
-    ctx = _Ctx(tool_probability=tool_probability, tags=tags)
+    ctx = _Ctx(tool_probability=tool_probability, tags=tags, enchants=enchants)
     variance: dict[str, float] = {}
-    per_item, total = _table_contribution(table, ctx, tables, var=variance)
+    enchanted: dict[str, dict[str, float]] = {}
+    per_item, total = _table_contribution(
+        table, ctx, tables, var=variance, enchanted=enchanted
+    )
     # 负期望在物理上不可能。它来自 `set_count` 的负数下界被当成均值
     # （`brown_mushroom_block` 的表就会算出 -2 个蘑菇），如果放任它流下去，
     # 下游会生成「产出 -2 个」的动作并直接抛错。这里置零并记账，
@@ -737,6 +938,7 @@ def expect(
         unsupported=sorted(ctx.unsupported),
         total_items=total,
         tool_probability=tool_probability,
+        enchanted=enchanted,
     )
 
 
@@ -746,11 +948,18 @@ def expect_all(
     *,
     tool_probability: float = 1.0,
     tags: object | None = None,
+    enchants: object | None = None,
 ) -> list[TableExpectation]:
     """对全部（或以 `prefix` 开头的）表求期望。"""
     ids = [table_id for table_id in tables.ids() if table_id.startswith(prefix)]
     return [
-        expect(table_id, tables, tool_probability=tool_probability, tags=tags)
+        expect(
+            table_id,
+            tables,
+            tool_probability=tool_probability,
+            tags=tags,
+            enchants=enchants,
+        )
         for table_id in ids
     ]
 

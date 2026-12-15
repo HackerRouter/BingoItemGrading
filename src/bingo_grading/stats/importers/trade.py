@@ -30,6 +30,7 @@ from pathlib import Path
 
 from datapack_canon.pack.trade import count_range
 
+from ...enchantments import conditional_enchanted_options
 from ..model import WorldStat
 
 TRADE_REGISTRY = "minecraft:villager_trade"
@@ -51,8 +52,10 @@ def _count(value: object) -> int:
     """报价数量：整数，或 `{min, max}` 区间。
 
     区间是附魔类报价的真实形状（同一本书的价格随附魔等级浮动，vanilla 5–64）。
-    取区间中点当期望——与 `loot/expect.py` 的期望口径一致。**绝不退回 1**：
+    取区间中点当**兜底期望**——与 `loot/expect.py` 的期望口径一致。**绝不退回 1**：
     把 5–64 的报价当成 1 个，会让附魔书的路线便宜几十倍，比缺席更糟。
+    有 `price_model` 的 `enchant_randomly` 报价会在 `_offer()` 里用附魔数据包
+    算出更准确的期望值（按附魔等级与宝藏双倍规则），覆盖中点。
 
     区间的**识别**在 `datapack_canon.pack.trade.count_range`（语法层）；
     这里只做中点与取整，那是本项目的期望口径。
@@ -95,7 +98,7 @@ def _want_items(node: object) -> list[dict]:
     return [single] if single else []
 
 
-def _offer(payload: dict) -> dict | None:
+def _offer(payload: dict, enchants: object | None = None) -> dict | None:
     gives = _item(payload.get("gives"))
     wants = _want_items(payload.get("wants"))
     if gives is None or not wants:
@@ -116,11 +119,40 @@ def _offer(payload: dict) -> dict | None:
         cleaned = [item for item in (_item(node) for node in extra) if item]
         if cleaned:
             offer["additional_wants"] = cleaned
+    # 附魔书报价的抽附魔规则与附加价：下游需要算「买到某附魔的期望次数」和
+    # 附魔带来的额外绿宝石（价格模型），原样保留，不在这里猜概率。
+    conditional = payload.get("conditional")
+    if isinstance(conditional, dict):
+        offer["conditional"] = conditional
+    price_model = payload.get("price_model")
+    if isinstance(price_model, dict):
+        offer["price_model"] = price_model
+        if enchants is not None:
+            expected = _expected_offer_price(offer, enchants)
+            if expected is not None:
+                for entry in wants:
+                    if entry.get("id") == "minecraft:emerald":
+                        entry["count"] = round(expected, 4)
     trade = payload.get("trade")
     if isinstance(trade, str):
         offer["trade"] = trade
 
     return offer
+
+
+def _expected_offer_price(offer: dict, enchants: object) -> float | None:
+    """`enchant_randomly` 报价的每本期望绿宝石价（价格模型）。"""
+    price_model = offer.get("price_model")
+    if not isinstance(price_model, dict):
+        return None
+    options = conditional_enchanted_options(offer.get("conditional")) or "#minecraft:tradeable"
+    method = getattr(enchants, "expected_random_book_price", None)
+    if method is None:
+        return None
+    try:
+        return method(price_model, options=options)
+    except Exception:
+        return None
 
 
 def build(
@@ -129,6 +161,7 @@ def build(
     pack_version: str,
     tags: object | None = None,
     provenance: str = "",
+    enchants: object | None = None,
 ) -> tuple[list[WorldStat], dict]:
     """读 `trade.jsonl`，按「职业/等级」聚合报价。"""
     path = Path(facts_path)
@@ -153,7 +186,7 @@ def build(
         layer = payload.get("layer")
         if layer == "offer":
             trade = payload.get("trade")
-            parsed = _offer(payload)
+            parsed = _offer(payload, enchants=enchants)
             if isinstance(trade, str) and parsed is not None:
                 offers[trade] = parsed
                 report["offers"] += 1

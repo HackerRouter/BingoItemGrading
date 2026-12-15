@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from bingo_grading import gamedata
 from bingo_grading.case.context import CaseContext
+from bingo_grading.enchantments import silk_loot_capability_yields
 from bingo_grading.plan import Action, Requirement
 from .bundle import ActionBundle, seconds
 
@@ -67,6 +68,12 @@ def loot_site(
         for item, amount in table.items()
         if amount > 0
     }
+    # 附魔变体 → 精准采集能力（具体工具 / 附魔书 / 需求泛化）。
+    for capability, amount in silk_loot_capability_yields(
+        ctx.loot_enchanted_all(subject, condition=condition, dimension=dimension),
+        scale=chests_per_site,
+    ).items():
+        yields[capability] = yields.get(capability, 0.0) + amount
     if not yields:
         bundle.note(f"{subject} 的箱内产出为空，这条路线缺席")
         return None
@@ -92,9 +99,16 @@ def loot_site(
     label = f"跑一趟 {structure}（开 {opened:g} 个箱，其中 {chests_per_site:g} 个是这张表）"
     if opened <= 0 or chests_per_site <= 0:
         label = f"跑一趟 {structure}"
+    if primary is None:
+        # 附魔能力是附带产出，不能当主产物（会影响路线标签与「每趟件数」口径）。
+        primary = max(
+            (name for name in yields if not name.startswith("capability:")),
+            key=lambda name: yields[name],
+            default=max(yields, key=lambda name: yields[name]),
+        )
     return Action(
         action_id=action_id,
-        item=primary or max(yields, key=lambda name: yields[name]),
+        item=primary,
         cost=cost,
         yields=yields,
         equivalents=dict(equivalents or {}),

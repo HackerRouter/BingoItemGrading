@@ -9,6 +9,7 @@ from pathlib import Path
 
 from collections import Counter
 from pathlib import Path
+from ... import enchantments as enchantments_module
 from ... import paths
 from ... import tags as tag_module
 from ... import upstream as upstream_module
@@ -79,6 +80,7 @@ def cmd_stats_import(args: argparse.Namespace) -> int:
             pack_version=pack,
             tags=tag_module.load(tag_resolved.path),
             provenance=f"trade:{ra.layer}",
+            enchants=enchantments_module.load(pack),
         )
         for stat in trade_rows:
             store.add(stat)
@@ -265,6 +267,7 @@ def cmd_loot_build(args: argparse.Namespace) -> int:
     # 标签表：战利品表里的 `tag` 条目要靠它展开（无数据时该条目仍按未展开计）。
     tag_resolved = paths.tag_facts(args.label)
     tags = tag_module.load(tag_resolved.path)
+    enchants = enchantments_module.load(args.label)
     rows, report = loot_import.build(
         tables=tables,
         structure_loot=structure_loot,
@@ -273,6 +276,7 @@ def cmd_loot_build(args: argparse.Namespace) -> int:
         structure_density=loot_import.density_lookup(store),
         provenance=provenance,
         tags=tags,
+        enchants=enchants,
     )
     # 方块 / 生物 / 剪毛 / 刷扫：一次触发的期望产出。
     # 模板里已挂成箱子的表跳过，避免与上面的行同主键互覆盖。
@@ -285,6 +289,7 @@ def cmd_loot_build(args: argparse.Namespace) -> int:
         provenance=provenance,
         skip=covered,
         tags=tags,
+        enchants=enchants,
     )
     # `bg data loot` 是这一种 stat_type 的**全量重建**：主键含 `condition`，
     # 改了 condition 的生成规则之后旧行不会被同主键覆盖，会和新行同时留着
