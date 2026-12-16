@@ -210,7 +210,16 @@ def _node_source(
         result.uncovered[f"缺每箱期望:{record.subject}"] += 1
         return None
     table, _detail = got
-    per_item = float(table.get(record.item, 0.0))
+    actual_item = record.item
+    per_item = float(table.get(actual_item, 0.0))
+    if per_item <= 0 and actual_item == "minecraft:book":
+        # 战利品表里的 `book` 带 `enchant_randomly`，期望层已改记为附魔书。
+        # 来源索引仍用原始条目名 `book`，不在这里映射就会记成「表不含目标物品」。
+        alt = "minecraft:enchanted_book"
+        alt_per = float(table.get(alt, 0.0))
+        if alt_per > 0:
+            actual_item = alt
+            per_item = alt_per
     if per_item <= 0:
         result.uncovered[f"该表不含目标物品:{record.subject}"] += 1
         return None
@@ -233,22 +242,22 @@ def _node_source(
     # 于是动作既要求又生产同一个物品，`Action` 会判为自相矛盾。
     # 语义上这是真实的循环（手里有钓鱼竿才钓得到第二把），但前置本来就
     # 由外层供给，这一条自产自用的需求直接丢掉即可。
-    requires = [item for item in requires if item.item != record.item]
+    requires = [item for item in requires if item.item != actual_item]
     return Action(
-        action_id=f"{node.action_prefix}:{_short(record.item)}:{_short(record.subject)}",
-        item=record.item,
+        action_id=f"{node.action_prefix}:{_short(actual_item)}:{_short(record.subject)}",
+        item=actual_item,
         cost=seconds(node.seconds) / per_item,
-        yields={record.item: 1.0},
+        yields={actual_item: 1.0},
         requires=tuple(requires),
         label=(
-            f"{node.note}（每次给 {per_item:.3f} 个 {_short(record.item)}，"
+            f"{node.note}（每次给 {per_item:.3f} 个 {_short(actual_item)}，"
             f"凑 1 个要 {1.0 / per_item:.1f} 次）"
         ),
         source=f"loot_expectation:{record.subject}",
         # `cost` 已经把「平均 1/per_item 次触发」折成一次调用、`yields` 写 1.0，
         # 所以要的是**凑够 1 件的成本 cv**（≈√(1-p)），不是产出件数的 cv
         # （≈√(1-p)/√p）。两者差 1/√p 倍：陶片 p=0.067 时会多算 3.7 倍。
-        yield_cv=ctx.loot_cv(record.subject, record.item) * math.sqrt(per_item),
+        yield_cv=ctx.loot_cv(record.subject, actual_item) * math.sqrt(per_item),
     )
 
 

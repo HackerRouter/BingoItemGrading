@@ -274,3 +274,82 @@ def test_biome_specific_ores_derived_and_skips_unreliable_noise() -> None:
     )
     context = _context(*rows)
     assert context.biome_specific_ores() == frozenset({"minecraft:copper_ore"})
+
+
+def _block(
+    biome: str,
+    subject: str,
+    *,
+    density: float,
+    equivalent: float = 500.0,
+    total_blocks: int | None = None,
+    reliable: bool = True,
+) -> WorldStat:
+    count = max(1, int(density * equivalent)) if total_blocks is None else total_blocks
+    return WorldStat(
+        pack_version="test",
+        scope_level="biome",
+        dimension="minecraft:overworld",
+        biome=biome,
+        stat_type="block_density",
+        subject=subject,
+        condition="",
+        value={
+            "per_chunk_density": density,
+            "equivalent_chunks": equivalent,
+            "total_blocks": count,
+            "reliable": reliable,
+            "by_section": {
+                "0": {"y_range": [0, 15], "count": count, "per_chunk": density}
+            },
+        },
+        sample_size=int(equivalent * 256),
+        confidence="medium",
+    )
+
+
+def test_biome_specific_blocks_derived_for_wood_and_excludes_common() -> None:
+    """非矿石群系特产：木头/单群系方块算特产，石头不算，零星小样本忽略。"""
+    context = _context(
+        _block("minecraft:forest", "minecraft:oak_log", density=20.0),
+        _block("minecraft:plains", "minecraft:oak_log", density=1.0),
+        # 沙漠只数到 5 块，低于 MIN_DENSITY_BLOCKS，不参与中位数。
+        _block("minecraft:desert", "minecraft:oak_log", density=0.001, total_blocks=5),
+        _block("minecraft:forest", "minecraft:stone", density=10.0),
+        _block("minecraft:plains", "minecraft:stone", density=11.0),
+        _block("minecraft:mushroom_fields", "minecraft:mycelium", density=120.0),
+    )
+    assert context.biome_specific_blocks() == frozenset(
+        {"minecraft:oak_log", "minecraft:mycelium"}
+    )
+
+
+def test_mining_biome_choice_requires_biome_specific_block() -> None:
+    """非矿石方块同样是特产才允许挑群系；普通方块只按就地挖合并密度。"""
+    context = _context(
+        _block("minecraft:forest", "minecraft:oak_log", density=20.0),
+        _block("minecraft:plains", "minecraft:oak_log", density=1.0),
+        _block("minecraft:forest", "minecraft:stone", density=10.0),
+        _block("minecraft:plains", "minecraft:stone", density=11.0),
+    )
+    wood, _ = context.mining("minecraft:oak_log")
+    assert wood is not None and wood.biome == "minecraft:forest"
+    stone, _ = context.mining("minecraft:stone")
+    assert stone is not None and stone.biome == ""
+
+
+def test_water_search_uses_dimension_mean_patch_area() -> None:
+    """找水与到达群系同口径：尺度用本维度平均群系斑块面积，不用目标群系自己的。"""
+    context = _context(
+        _patch("minecraft:forest", fraction=0.5, mean_area=100.0),
+        _patch("minecraft:plains", fraction=0.5, mean_area=300.0),
+        _patch("minecraft:river", fraction=0.1, mean_area=50.0),
+    )
+    avg = context._dimension_mean_patch_area("minecraft:overworld")
+    assert avg is not None
+    found, biome = context.water_search_cost(("river",))
+    assert biome == "minecraft:river"
+    assert found.value == pytest.approx(
+        0.5 * math.sqrt(avg / 0.1) * units.TU_PER_BLOCK_RUN
+    )
+    assert "本维度平均群系斑块" in found.detail

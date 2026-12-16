@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from bingo_grading import gamedata
+from bingo_grading import gamedata, structure_spawners
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.context.model import FISH_WATER_BIOMES
 from bingo_grading.case.sources import seconds
 from bingo_grading.plan import Action, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
+from bingo_grading.sources import constructs as _constructs
 from bingo_grading.sources import index as source_index
 
 from .capabilities import _ensure_access, _ensure_capability
@@ -195,7 +196,7 @@ def _biome_mob_weighted(
         if found is None:
             continue
         travel, dimension = found
-        requires: list[Requirement] = []
+        requires: list[Requirement] = list(_smelt_requirement(record, result))
         access = DIMENSION_ACCESS.get(dimension)
         if access is not None:
             resolved = _ensure_access(ctx, result, once_caps, dimension, access)
@@ -249,6 +250,163 @@ def _per_kill(record: source_index.SourceRecord) -> float:
     return 0.0
 
 
+def _is_smelt_drop(record: source_index.SourceRecord) -> bool:
+    """是否为「生物着火时被击杀 → 掉落熟食」的 `:smelt` 变体记录。"""
+    tail = (record.rule_ref or "").rsplit("#", 1)[-1]
+    return ":smelt" in tail
+
+
+def _smelt_raw_item(ctx: CaseContext, item: str, pack: str | None) -> str | None:
+    """熟食对应的生食材：通过配方转换反查（`cooked_beef` → `beef`）。"""
+    conversions, _layer = ctx.recipe_conversions(item, pack=pack)
+    for conversion in conversions:
+        serializer = getattr(conversion, "serializer", "")
+        if serializer not in (
+            "minecraft:smelting",
+            "minecraft:blasting",
+            "minecraft:campfire_cooking",
+            "minecraft:smoking",
+        ):
+            continue
+        for raw, qty in conversion.inputs:
+            if qty > 0:
+                return raw
+    return None
+
+
+def _smelt_per_kill(
+    record: source_index.SourceRecord, ctx: CaseContext, pack: str | None
+) -> float:
+    """熟食变体沿用生食材的击杀期望（概率与数量相同，只是击杀时着火）。"""
+    raw = _smelt_raw_item(ctx, record.item, pack)
+    if raw is None:
+        return 0.0
+    subject = record.stat_subject or record.subject
+    if "/" in subject:
+        subject = f"minecraft:{subject.rpartition('/')[2]}"
+    got = ctx.yield_per_trigger(
+        source_type="mob_drop", subject=subject, item=raw
+    )
+    if got is None or got.value <= 0:
+        return 0.0
+    return got.value
+
+
+def _smelt_requirement(
+    record: source_index.SourceRecord, result: GraphActions
+) -> tuple[Requirement, ...]:
+    """`:smelt` 变体的工具：打火石（点燃生物，击杀时直接掉熟食）。"""
+    if not _is_smelt_drop(record):
+        return ()
+    tool = _constructs.FLINT_AND_STEEL
+    if result.visit is not None:
+        result.visit(tool, 0)
+    return (Requirement(tool, 1.0, MODE_ONCE),)
+
+
+
+# 这些物品的掉落表条目由 `damage_source_properties` 保护；对应“普通击杀”场景
+# 不成立，但各自有可玩的特殊场景。`yield_for` 修掉恒真条件后这些表不再给出
+# 期望，所以这里显式登记可建模的那几条；其余（闪电苦力怕头颅等）标记未建模。
+_FROGLIGHT_FROG_VARIANTS: dict[str, str] = {
+    "minecraft:ochre_froglight": "temperate",
+    "minecraft:pearlescent_froglight": "warm",
+    "minecraft:verdant_froglight": "cold",
+}
+
+# 仍可由普通击杀目标达成的特殊掉落（按表条目手工保留）：
+# 嘎斯特的唱片需要玩家把火球反弹回去，但不需要额外物品/天气，按原路线计。
+SPECIAL_MOB_YIELDS: dict[tuple[str, str], float] = {
+    ("minecraft:ghast", "minecraft:music_disc_tears"): 1.0,
+}
+
+
+def _effective_per_kill(
+    record: source_index.SourceRecord,
+    ctx: CaseContext,
+    pack: str | None,
+) -> float:
+    """一次击杀的掉落期望：掉落表 → `:smelt` 生食材 → 手工登记的特殊掉落。"""
+    per_kill = _per_kill(record)
+    if per_kill <= 0 and _is_smelt_drop(record):
+        per_kill = _smelt_per_kill(record, ctx, pack)
+    if per_kill <= 0:
+        per_kill = SPECIAL_MOB_YIELDS.get(
+            (record.stat_subject or record.subject, record.item), 0.0
+        )
+    return per_kill
+
+
+def _froglight_drop(
+    record: source_index.SourceRecord,
+    ctx: CaseContext,
+    result: GraphActions,
+    once_caps: set[str],
+) -> None:
+    """蛙明灯：带对应变种的青蛙到岩浆怪旁让它吃，掉 1 个蛙明灯。
+
+    掉落表里这是 `damage_source_properties(source_entity=frog[,\'variant\'])`；
+    没有青蛙时普通击杀不成立。前置用蝌蚪桶（可舀）养一只对应青蛙，成长
+    `TADPOLE_GROW_SECONDS` 放一次性 `overhead`；岩浆怪用下界结构的刷怪笼，
+    `mob_spawner` 无限刷只等 25s/只。
+    """
+    item = record.item
+    variant = _FROGLIGHT_FROG_VARIANTS.get(item, "temperate")
+    if result.visit is not None:
+        result.visit("minecraft:tadpole_bucket", 0)
+    cap = _ensure_capability(
+        ctx, result, once_caps, "minecraft:nether_complexes", route=""
+    )
+    requires: list[Requirement] = [
+        Requirement("minecraft:tadpole_bucket", 1.0, MODE_ONCE)
+    ]
+    if cap:
+        requires.append(Requirement(cap, 1.0, MODE_ONCE))
+    waiting = seconds(max(gamedata.SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
+    result.emit(
+        Action(
+            action_id=f"special:{_short(item)}:frog:magma_cube",
+            item=item,
+            cost=waiting,
+            yields={item: 1.0},
+            requires=tuple(requires),
+            overhead=(("frog:grow", seconds(gamedata.TADPOLE_GROW_SECONDS)),),
+            label=(
+                f"带一只 {variant} 变种青蛙到下界岩浆怪旁："
+                f"养蝌蚪 {gamedata.TADPOLE_GROW_SECONDS / 60:g} 分钟，"
+                f"青蛙吃掉一只小岩浆怪掉 1 个 {_short(item)}"
+                f"（等一只岩浆怪 {gamedata.SPAWNER_WAIT_SECONDS:g}s）"
+            ),
+            source="mob_drop:damage_source_properties:frog",
+        )
+    )
+
+
+def _unmodeled_charged_creeper_drop(
+    record: source_index.SourceRecord,
+    result: GraphActions,
+) -> None:
+    """闪电苦力怕头颅：按既定口径不建模，只留下不可达动作与缺口记录。
+
+    以前这里把 `charged_creeper/<mob>` 剥成普通 mob，生成了 `roam:` /
+    `spawner:` 等普通击杀动作，等于宣称任何苦力怕/骷髅都会掉头。保留一个
+    缺前置能力的 `special:` 动作让动作覆盖不静默消失，但求解器判不可达。
+    """
+    result.uncovered[f"特殊掉落未建模(闪电苦力怕):{record.item}"] += 1
+    result.emit(
+        Action(
+            action_id=f"special:unmodeled:{_short(record.item)}",
+            item=record.item,
+            cost=1.0,
+            yields={record.item: 1.0},
+            requires=(
+                Requirement("capability:charged_creeper", 1.0, MODE_ONCE),
+            ),
+            label="闪电苦力怕炸死才掉该头颅；天气事件链未建模",
+            source="mob_drop:charged_creeper_unmodeled",
+        )
+    )
+
 
 def _mob(
     record: source_index.SourceRecord,
@@ -258,6 +416,12 @@ def _mob(
     once_caps: set[str],
 ) -> Action | None:
     """生物掉落：找到一只、打死、拿走它的掉落。"""
+    if record.subject.startswith("minecraft:charged_creeper/"):
+        _unmodeled_charged_creeper_drop(record, result)
+        return None
+    if record.item in _FROGLIGHT_FROG_VARIANTS:
+        _froglight_drop(record, ctx, result, once_caps)
+        return None
     if record.family == "code/mob_buckets":
         # 「用桶舀」不是「打死」：掉落表里没有、也不需要掉落期望。
         # 两条来源**并列竞争**，不做优先级（与 `_block` 的四条模型一致）：
@@ -282,24 +446,16 @@ def _mob(
     if record.family == "bridge/entity_behaviour":
         # 挤奶/取蜜：容器对生物或方块用一下，不是击杀。
         return _mob_interact(record, ctx, result)
-    per_kill = _per_kill(record)
+    per_kill = _effective_per_kill(record, ctx, pack)
     if per_kill <= 0:
         result.uncovered[f"缺每次掉落期望({_short(record.subject)}):{record.item}"] += 1
         return None
-    # `charged_creeper/<mob>` 的子表名就是实体 ID，但**表路径必须留着**——
-    # 剥成 `creeper` 会和 `entities/creeper` 撞名（头颅因此查错表）。
-    # 所以查「找到一只要多久」时单独取路径末段；`stat_subject` 那边是集合名，
-    # 不能用（`base_entity` 会把它截成 `minecraft:charged_creeper`）。
-    raw = record.subject
-    if raw.startswith("minecraft:charged_creeper/"):
-        lookup = f"minecraft:{raw.partition('/')[2]}"
-    else:
-        lookup = record.stat_subject or raw
+    lookup = record.stat_subject or record.subject
     found = ctx.mob_search_cost(lookup)
     if found is None:
         # 冇敌生物没有自然密度数据（依赖玩家活动，C17 已判定不可测），
         # 但「哪个结构有它的刷怪笼」是结构事实，走那条路。
-        return _structure_mob(record, ctx, result, once_caps, lookup)
+        return _structure_mob(record, ctx, result, once_caps, lookup, pack)
     travel, density = found
     result.bundle.record(f"mob:{lookup}", density)
     # `loot_expectation` 的 `kill` 行用裸实体 ID（`minecraft:blaze`），而
@@ -312,6 +468,7 @@ def _mob(
         item=record.item,
         cost=travel.value + seconds(gamedata.KILL_SECONDS),
         yields={record.item: float(per_kill)},
+        requires=_smelt_requirement(record, result),
         label=(
             f"找到并打死一只 {_short(lookup)}：搜索 {travel.value:.2f} TU"
             f"（{density.detail}）+ 击杀 {gamedata.KILL_SECONDS:g}s，"
@@ -431,20 +588,23 @@ def _structure_mob(
     result: GraphActions,
     once_caps: set[str],
     mob: str,
+    pack: str | None = None,
 ) -> Action | None:
     """结构里的生物：两种来源，成本模型不同。
 
-    - **刷怪笼**（`mob_spawner` / `trial_spawner`）：无限刷，在那儿等着就行。
+    - **普通刷怪笼**（`mob_spawner`）：无限刷，在那儿等着就行。
       单价 = (等一只刷新 + 打死一只) ÷ 每次击杀的掉落数。
+    - **试炼刷怪笼**（`trial_spawner`）：有限批次——每只一轮只刷
+      `total_mobs` 只，然后等 30 分钟冷却才能再来一轮。
     - **结构自带**（`entities`，末地城每处 21 只潜影贝）：一趟打完就没了。
       按「跑一趟打完全部」计价：单价 = 一趟成本 ÷ 一趟产出。
       行程进 `cost`，所以引擎拿 N 份就调用 N 次、付 N 次行程。
     """
-    per_kill = _per_kill(record)
+    per_kill = _effective_per_kill(record, ctx, pack)
     if per_kill <= 0:
         result.uncovered[f"缺每次掉落期望({_short(mob)}):{record.item}"] += 1
         return None
-    made = _structure_mob_placed(record, ctx, result, once_caps, mob, per_kill)
+    made = _structure_mob_placed(record, ctx, result, once_caps, mob, per_kill, pack)
     made += _structure_mob_weighted(record, ctx, result, once_caps, mob, per_kill)
     made += _raid_mob(record, ctx, result, once_caps, mob, per_kill)
     if not made:
@@ -491,6 +651,7 @@ def _special_mob(
             item=record.item,
             cost=seconds(wait + gamedata.KILL_SECONDS),
             yields={record.item: per_kill},
+            requires=_smelt_requirement(record, result),
             label=(
                 template.format(days=gamedata.PHANTOM_DAYS_WITHOUT_SLEEP)
                 + f"：等 {wait / 60:.0f} 分钟，再打一只（每次掉 {per_kill:g} 个）"
@@ -540,7 +701,10 @@ def _raid_mob(
     else:
         trigger = "minecraft:ominous_bottle"
         result.visit(trigger, 0)
-    requires: tuple[Requirement, ...] = (Requirement(trigger, 1.0, MODE_ONCE),)
+    requires: tuple[Requirement, ...] = (
+        *_smelt_requirement(record, result),
+        Requirement(trigger, 1.0, MODE_ONCE),
+    )
     kill = seconds(gamedata.KILL_SECONDS)
     gap = seconds(gamedata.RAID_WAVE_SECONDS)
     made = 0
@@ -583,21 +747,38 @@ def _structure_mob_placed(
     once_caps: set[str],
     mob: str,
     per_kill: float,
+    pack: str | None = None,
 ) -> int:
-    """结构里实测到的生物：刷怪笼（无限刷）或已生成的实体（一趟打完）。"""
+    """结构里实测到的生物：刷怪笼或已生成的实体。
+
+    `mob_spawner` 是**无限刷**：找到一处后只要等 200–800 tick（期望 25s）就
+    刷下一只，所以单价只按等待时间摊，不受 `per_start` 限制；`trial_spawner`
+    相反：每只一轮只刷 `total_mobs` 只（默认 6，`spawner_config.jsonl`），
+    然后进入 30 分钟冷却，是有上限的批次。
+    """
     placed = ctx.structure_mob_sources(mob)
     if not placed:
         return 0
     waiting = seconds(max(gamedata.SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
     trial_waiting = seconds(max(gamedata.TRIAL_SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
+    kinds_by_place: dict[tuple[str, str], set[str]] = {}
+    for structure, _per_start, _variant, kind in placed:
+        kinds_by_place.setdefault((structure, mob), set()).add(kind)
+    pack_version = pack or ctx.pack_version()
     made = 0
     for structure, per_start, variant, kind in placed:
         cap = _ensure_capability(ctx, result, once_caps, structure, route="")
-        requires: tuple[Requirement, ...] = ()
+        requires: tuple[Requirement, ...] = _smelt_requirement(record, result)
         if cap:
-            requires = (Requirement(cap, 1.0, MODE_ONCE),)
+            requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
         travel = result.bundle.provenance.get(f"travel:{structure}")
         travel_cost = travel.value if travel is not None else 0.0
+        base_id = (
+            f"{'haunt' if kind in ('entities', 'spawned') else 'spawner'}:"
+            f"{_short(record.item)}:{_short(mob)}:{_short(structure)}"
+        )
+        if len(kinds_by_place.get((structure, mob), ())) > 1:
+            base_id = f"{base_id}:{kind}"
         if kind in ("entities", "spawned"):
             # 一趟打完：成本是「跑过去 + 把这一处的都打死」，产出是全部掉落。
             # `spawned` 是采集侧从结构定义推出的固定生成量（每座神殿 3 只
@@ -609,38 +790,88 @@ def _structure_mob_placed(
                 f"跑一趟 {_short(structure)}，把里面 {rounds:.1f} 只 {_short(mob)} 都打死"
                 f"（每只 {per_kill:g} 个；行程 {travel_cost:.2f} TU + 打 {rounds * gamedata.KILL_SECONDS:g}s）"
             )
-        else:
-            # 刷怪笼：无限刷，单价按「等一只」的周期（击杀并行在等待窗口里）。
-            # 两种笼子的周期差一个数量级，不能共用一个常量：`mob_spawner` 是
-            # 200–800 tick（25s），`trial_spawner` 是 20–160 tick（每次都补一批）。
-            if kind == "trial_spawner":
-                cost = trial_waiting / per_kill
-                cadence = f"每 {gamedata.TRIAL_SPAWNER_WAIT_SECONDS:g}s 补一批"
-            else:
-                cost = waiting / per_kill
-                cadence = f"每 {gamedata.SPAWNER_WAIT_SECONDS:g}s 刷一只"
-            yields = 1.0
-            label = (
-                f"在 {_short(variant)} 的刷怪笼边刷（{kind}，每处 {per_start:.2f} 个）"
-                f"：{cadence}（击杀并行在里面），"
-                f"每次掉 {per_kill:g} 个"
+            action = Action(
+                action_id=base_id,
+                item=record.item,
+                cost=cost,
+                yields={record.item: yields},
+                requires=requires,
+                label=label,
+                source=(
+                    "structure_content:entities_per_start"
+                    if kind == "entities"
+                    else "structure_content:spawned_per_start"
+                ),
             )
+            result.emit(action)
+            made += 1
+            continue
+        if kind == "trial_spawner":
+            total_mobs = structure_spawners.trial_spawner_total_mobs(
+                mob, pack_version
+            )
+            cycle_mobs = max(0.0, per_start) * total_mobs
+            cycle_items = cycle_mobs * per_kill
+            if cycle_items <= 0:
+                continue
+            # 第一轮不需要等冷却：每处 per_start 个笼、每笼 total_mobs 只，打完为止。
+            first_cost = trial_waiting / per_kill
+            first_label = (
+                f"在 {_short(variant)} 的试炼刷怪笼刷（{per_start:.2f} 个/处，"
+                f"每笼 {total_mobs:g} 只）：一轮共 {cycle_mobs:.2f} 只 "
+                f"{_short(mob)}，每只掉 {per_kill:g} 个（首轮不付冷却；"
+                f"之后等 {gamedata.TRIAL_SPAWNER_COOLDOWN_SECONDS / 60:g} 分钟）"
+            )
+            result.emit(
+                Action(
+                    action_id=base_id,
+                    item=record.item,
+                    cost=first_cost,
+                    yields={record.item: 1.0},
+                    capacity=cycle_items,
+                    requires=requires,
+                    label=first_label,
+                    source="structure_content:spawners_per_start",
+                )
+            )
+            made += 1
+            # 冷却结束后可以再来一轮；一轮的固定冷却摊到该轮产量上。
+            cooldown = seconds(gamedata.TRIAL_SPAWNER_COOLDOWN_SECONDS)
+            repeat_cost = (cooldown + cycle_mobs * trial_waiting) / cycle_items
+            repeat_label = (
+                f"等试炼刷怪笼冷却 {gamedata.TRIAL_SPAWNER_COOLDOWN_SECONDS / 60:g} 分钟后重刷 "
+                f"{_short(variant)}：一轮 {cycle_mobs:.2f} 只 {_short(mob)}，"
+                f"每只掉 {per_kill:g} 个"
+            )
+            result.emit(
+                Action(
+                    action_id=f"{base_id}:cooldown",
+                    item=record.item,
+                    cost=repeat_cost,
+                    yields={record.item: 1.0},
+                    requires=requires,
+                    label=repeat_label,
+                    source="structure_content:spawners_per_start",
+                )
+            )
+            made += 1
+            continue
+        # `mob_spawner`：找到一处后无限刷，只按等一只的周期计；击杀并行在等待
+        # 窗口里，`per_start` 只描述每处几个笼，不影响无限刷的单价。
+        cost = waiting / per_kill
+        label = (
+            f"在 {_short(variant)} 的刷怪笼边刷（mob_spawner，每处 {per_start:.2f} 个）："
+            f"每 {gamedata.SPAWNER_WAIT_SECONDS:g}s 刷一只（击杀并行在里面），"
+            f"每次掉 {per_kill:g} 个"
+        )
         action = Action(
-            action_id=f"{'haunt' if kind in ('entities', 'spawned') else 'spawner'}:{_short(record.item)}:{_short(mob)}:{_short(structure)}",
+            action_id=base_id,
             item=record.item,
             cost=cost,
-            yields={record.item: yields},
+            yields={record.item: 1.0},
             requires=requires,
             label=label,
-            source=(
-                "structure_content:entities_per_start"
-                if kind == "entities"
-                else (
-                    "structure_content:spawned_per_start"
-                    if kind == "spawned"
-                    else "structure_content:spawners_per_start"
-                )
-            ),
+            source="structure_content:spawners_per_start",
         )
         result.emit(action)
         made += 1
@@ -675,9 +906,9 @@ def _structure_mob_weighted(
     cycle = seconds(max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS))
     for set_id, weight, total, category in ctx.structure_spawn_weights(mob):
         cap = _ensure_capability(ctx, result, once_caps, set_id, route="")
-        requires: tuple[Requirement, ...] = ()
+        requires: tuple[Requirement, ...] = _smelt_requirement(record, result)
         if cap:
-            requires = (Requirement(cap, 1.0, MODE_ONCE),)
+            requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
         travel = result.bundle.provenance.get(f"travel:{set_id}")
         travel_cost = travel.value if travel is not None else 0.0
         share = weight / total

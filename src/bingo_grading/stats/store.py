@@ -4,8 +4,11 @@
 
 - `meta.json`：布局版本、地形包版本，以及**元数据表**——`note` / `derived_from` /
   `provenance` 去重后集中存放，行里只记下标 `m`；
-- `spatial.jsonl`：可回退的空间测量（`SPATIAL_TYPES`）；
+- `spatial.jsonl.gz`（或旧快照的 `spatial.jsonl`）：可回退的空间测量（`SPATIAL_TYPES`）；
 - `facts.jsonl`：命名事实（`FACT_TYPES`）。
+
+空间测量行数多、`by_section` 嵌套深，默认用 gzip 存以控制快照体积；
+读盘同时兼容未压缩的 `spatial.jsonl`。
 
 早期版本把所有行写进一个 `world_stat.jsonl`，同一段说明在每行重复一遍。
 拆开后说明只存一次；读盘时展开回 `WorldStat`，内存形状不变。
@@ -13,6 +16,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -21,6 +25,7 @@ from .model import FACT_TYPES, SPATIAL_TYPES, StatError, WorldStat, WorldStatSto
 LAYOUT_VERSION = 2
 META_NAME = "meta.json"
 SPATIAL_NAME = "spatial.jsonl"
+SPATIAL_GZ_NAME = "spatial.jsonl.gz"
 FACT_NAME = "facts.jsonl"
 
 # 元数据三元组：`(note, derived_from, provenance)`。
@@ -45,8 +50,10 @@ def load(path: Path) -> WorldStatStore:
     root = _root(path)
     entries = _read_meta(root)
     store = WorldStatStore()
-    for name in (SPATIAL_NAME, FACT_NAME):
-        target = root / name
+    spatial = root / SPATIAL_GZ_NAME
+    if not spatial.exists():
+        spatial = root / SPATIAL_NAME
+    for target in (spatial, root / FACT_NAME):
         if target.exists():
             _load_jsonl(target, entries, store)
     if not store.rows:
@@ -80,9 +87,18 @@ def dump(store: WorldStatStore, path: Path) -> None:
         text = "\n".join(
             json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows
         )
-        (root / name).write_text(
-            (text + "\n") if text else "", encoding="utf-8", newline="\n"
-        )
+        payload = (text + "\n") if text else ""
+        if name == SPATIAL_NAME:
+            gz_path = root / SPATIAL_GZ_NAME
+            # mtime=0 使 gzip 头稳定，两次写出逐字节一致。
+            gz_path.write_bytes(gzip.compress(payload.encode("utf-8"), mtime=0))
+            legacy = root / SPATIAL_NAME
+            if legacy.exists():
+                legacy.unlink()
+        else:
+            (root / name).write_text(
+                payload, encoding="utf-8", newline="\n"
+            )
 
 
 def _row(stat: WorldStat, index_of: dict[MetaKey, int]) -> dict:
@@ -134,7 +150,11 @@ def _read_meta(root: Path) -> list[MetaKey]:
 
 
 def _load_jsonl(path: Path, entries: list[MetaKey], store: WorldStatStore) -> None:
-    text = Path(path).read_text(encoding="utf-8")
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    else:
+        text = Path(path).read_text(encoding="utf-8")
     for number, line in enumerate(text.splitlines(), start=1):
         line = line.strip()
         if not line:

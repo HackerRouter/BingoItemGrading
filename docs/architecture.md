@@ -11,7 +11,7 @@ flowchart TB
         A2["stats/importers<br/>统计行导入<br/>worldgen（ores · exposure · biomes · structures · world）<br/>structure · trade · spawn · loot · ore_stats"]
         A4["stats/model · store · resolver<br/>行模型与读写"]
         W1[("data/stats/#lt;pack#gt;/meta.json<br/>快照元数据")]
-        W2[("spatial.jsonl<br/>空间测量 · 可回退")]
+        W2[("spatial.jsonl.gz<br/>空间测量 · 可回退")]
         W3[("facts.jsonl<br/>命名事实 · 精确连接")]
         A5["sources/graph<br/>读上游图"]
         A5b["classify · closure · placement<br/>exposure · knowledge · routes<br/>分类 · 闭包 · 路线"]

@@ -274,45 +274,96 @@ class BiomesMixin:
         return Sourced(biome[0].value + walk.value, "biome_patch+block_density", detail), detail
 
 
+    def _derive_biome_specific(
+        self,
+        stat_type: str,
+        *,
+        dimension: str,
+        min_samples: int,
+        min_blocks: int = 0,
+        single_is_specific: bool = False,
+    ) -> frozenset[str]:
+        """按群系密度离散度派生「群系特异」主体（矿石与非矿石共用）。
+
+        判据：最富群系的每等效区块密度 ÷ 各群系中位数 ≥
+        `gamedata.BIOME_SPECIFIC_ORE_RATIO`（2.5）。`reliable is False` 的群系行
+        可能是覆盖区块不足的噪声，必须先排除；非矿石行还会丢掉数到的方块数
+        不足 `MIN_DENSITY_BLOCKS` 的零星噪声行。
+        """
+        densities: dict[str, list[float]] = {}
+        for row in self.store.of_type(stat_type):
+            if row.dimension != dimension or not row.biome:
+                continue
+            value = row.value
+            if value.get("reliable") is False:
+                continue
+            equivalent = value.get("equivalent_chunks")
+            blocks = value.get("total_blocks")
+            if not isinstance(equivalent, (int, float)) or equivalent <= 0:
+                continue
+            if not isinstance(blocks, (int, float)) or blocks <= 0:
+                continue
+            if min_blocks and blocks < min_blocks:
+                continue
+            densities.setdefault(row.subject, []).append(float(blocks) / float(equivalent))
+        derived: set[str] = set()
+        for subject, values in densities.items():
+            if len(values) == 1:
+                if single_is_specific:
+                    derived.add(subject)
+                continue
+            if len(values) < min_samples:
+                continue
+            values.sort()
+            if len(values) == 2:
+                # 两个点时中位数退化为较大值，改看富群系相对贫群系的倍数。
+                if values[0] > 0 and values[-1] / values[0] >= gamedata.BIOME_SPECIFIC_ORE_RATIO:
+                    derived.add(subject)
+                continue
+            median = values[len(values) // 2]
+            if median > 0 and values[-1] / median >= gamedata.BIOME_SPECIFIC_ORE_RATIO:
+                derived.add(subject)
+        return frozenset(derived)
+
     def biome_specific_ores(self, *, dimension: str | None = None) -> frozenset[str]:
-        """现场派生「真按群系过滤生成」的矿石集合。
+        """现场派生「真按群系过滤生成」的矿石集合（`ore_density`）。
 
-        判据是 `ore_density` 群系行的离散度：最富群系的每等效区块密度 ÷ 各群系
-        中位数 ≥ `gamedata.BIOME_SPECIFIC_ORE_RATIO`（2.5）。实测正好选出
-        copper / gold / emerald / deepslate_emerald 四种，与手写集合一致。
-
-        数据缺失或样本不足时退回 `gamedata.BIOME_SPECIFIC_ORES`——那个集合是
-        2026-11 实测后手写的，留作兜底而不是唯一来源。
+        实测正好选出 copper / gold / emerald / deepslate_emerald 四种，与手写集合
+        一致。数据缺失或样本不足时退回 `gamedata.BIOME_SPECIFIC_ORES`——那个集合
+        是 2026-11 实测后手写的，留作兜底而不是唯一来源。
         """
         dimension = dimension or self.dimension
         key = ("biome_specific_ores", dimension)
         cached = self._dimension_cache.get(key)
         if cached is not None:
             return cached
-        densities: dict[str, list[float]] = {}
-        for row in self.store.of_type("ore_density"):
-            if row.dimension != dimension:
-                continue
-            # 不可靠群系（覆盖区块不足）的离群值会把噪声抬成「群系特异」，
-            # 必须先排除（实测 deepslate_coal_ore 因此虚高到 9.7×）。
-            if row.value.get("reliable") is False:
-                continue
-            equivalent = row.value.get("equivalent_chunks")
-            blocks = row.value.get("total_blocks")
-            if not isinstance(equivalent, (int, float)) or equivalent <= 0:
-                continue
-            if not isinstance(blocks, (int, float)) or blocks <= 0:
-                continue
-            densities.setdefault(row.subject, []).append(float(blocks) / float(equivalent))
-        derived: set[str] = set()
-        for subject, values in densities.items():
-            if len(values) < 5:
-                continue
-            values.sort()
-            median = values[len(values) // 2]
-            if median > 0 and values[-1] / median >= gamedata.BIOME_SPECIFIC_ORE_RATIO:
-                derived.add(subject)
-        result = frozenset(derived) if derived else gamedata.BIOME_SPECIFIC_ORES
+        derived = self._derive_biome_specific(
+            "ore_density", dimension=dimension, min_samples=5
+        )
+        result = derived if derived else gamedata.BIOME_SPECIFIC_ORES
+        self._dimension_cache[key] = result
+        return result
+
+    def biome_specific_blocks(self, *, dimension: str | None = None) -> frozenset[str]:
+        """现场派生「群系特产」非矿石方块（`block_density` 群系行）。
+
+        与矿石同一判据（最富群系 ÷ 中位 ≥ 2.5）；木头的不同树种、沙、陶瓦、
+        紫颂类都靠它进入「专门去某群系挖」的候选。群系级行只统计
+        `total_blocks >= MIN_DENSITY_BLOCKS` 的可靠样本，否则零星几块的噪声
+        会把普通方块（石头、泥土）抬成假特产。
+        """
+        dimension = dimension or self.dimension
+        key = ("biome_specific_blocks", dimension)
+        cached = self._dimension_cache.get(key)
+        if cached is not None:
+            return cached
+        result = self._derive_biome_specific(
+            "block_density",
+            dimension=dimension,
+            min_samples=2,
+            min_blocks=gamedata.MIN_DENSITY_BLOCKS,
+            single_is_specific=True,
+        )
         self._dimension_cache[key] = result
         return result
 
@@ -403,8 +454,10 @@ class BiomesMixin:
     ) -> tuple[Sourced, str] | None:
         """走到最近一处水域的期望距离：`(Sourced 代价, 用了哪个群系)`。
 
-        用 `biome_patch` 的**面积占比**估：`到最近斑块的期望距离 ≈ ½·√(平均斑块面积 ÷ 面积占比)`。
-        这和结构搜索同一个思路（占比法），但分母是二维面积而不是体积。
+        用 `biome_patch` 的**面积占比**估：`到最近斑块的期望距离 ≈ ½·√(A_avg ÷ 面积占比)`。
+        与 `biome_search_cost` 同口径：尺度取本维度全部群系的平均斑块面积
+        `A_avg`（跨群系路程），不再用目标水域群系自己的 `mean_area`——
+        否则同一个目标群系会因自身斑块碎/大而被判得远/近。
 
         `biomes` 传入该生物自带的栖息地（来源索引的 `biomes` 字段），只在这些群系里找：
         鲑鱼能在河里捞（15 格），河豚只能在暖/温海洋（110 格），差异很实在。
@@ -423,9 +476,7 @@ class BiomesMixin:
         }
         allowed = FISH_WATER_BIOMES & wanted if wanted else FISH_WATER_BIOMES
         best: tuple[float, str, float, float] | None = None
-        for row in self.store.rows.values():
-            if row.stat_type != "biome_patch":
-                continue
+        for row in self.store.of_type("biome_patch"):
             if row.biome not in allowed:
                 continue
             fraction = row.value.get("area_fraction")
@@ -434,15 +485,19 @@ class BiomesMixin:
                 continue
             if not isinstance(area, (int, float)) or area <= 0:
                 continue
-            distance = _patch_search_distance(float(fraction), float(area))
+            scale = self._dimension_mean_patch_area(row.dimension)
+            if scale is None:
+                scale = float(area) if area > 0 else 256.0
+            distance = _patch_search_distance(float(fraction), float(scale))
             if best is None or distance < best[0]:
-                best = (distance, row.biome, float(fraction), float(area))
+                best = (distance, row.biome, float(fraction), float(scale))
         if best is None:
             return None
-        distance, biome, fraction, area = best
+        distance, biome, fraction, scale = best
         found = self.travel(distance, underground=False)
         detail = (
             f"走到最近水域（{biome.split(':')[-1]}，"
-            f"{distance:.0f} 格；该类群系占 {fraction * 100:.1f}% 面积、平均斑块 {area:.0f}）"
+            f"{distance:.0f} 格；该类群系占 {fraction * 100:.1f}% 面积、"
+            f"本维度平均群系斑块 {scale:.0f} 格²）"
         )
         return Sourced(found.value, "biome_patch:water_search", detail), biome

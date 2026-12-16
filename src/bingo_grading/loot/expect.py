@@ -136,6 +136,7 @@ class _Ctx:
         tool_probability: float = 1.0,
         tags: object | None = None,
         enchants: object | None = None,
+        table_kind: str = "",
     ) -> None:
         self.assumptions: set[str] = set()
         self.unsupported: set[str] = set()
@@ -145,6 +146,11 @@ class _Ctx:
         # `enchants` 是 `bingo_grading.enchantments.EnchantmentCatalog`；
         # `None` 表示不做附魔变体统计（老行为，只算普通物品期望）。
         self.enchants = enchants
+        # 实体/方块表的“击杀/破坏上下文”不是恒成立的：`damage_source_properties`
+        # （被青蛙吃、闪电击杀、反弹火球等）在箱子表里可以按中性处理，在实体/方块表
+        # 里必须按未建模处理，不能假装普通击杀也能触发。
+        self.table_kind = table_kind
+        self.entity_drop = table_kind in ("entity", "block")
         if tool_probability >= 1.0:
             self.assumptions.add("工具条件按「玩家持有该工具」计为 1.0")
         elif tool_probability <= 0.0:
@@ -285,6 +291,17 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
     if kind in ("minecraft:tool/can_silk_touch", "minecraft:tool/can_shear"):
         return ctx.tool_probability
 
+    if kind == "minecraft:damage_source_properties":
+        if ctx.entity_drop:
+            # 普通击杀动作不能假设“被青蛙吃 / 被闪电劈 / 被反弹火球杀”。
+            # 这类特殊场景没有建模时按不成立处理，宁少算不多算。
+            ctx.skip(
+                "实体/方块表的伤害来源条件（damage_source_properties）未建模，按不成立处理"
+            )
+            return 0.0
+        ctx.assume("战利品表的伤害来源条件按中性计")
+        return 1.0
+
     if kind == "minecraft:match_block":
         # 判的是**被破坏的方块处在什么状态**：作物成熟度（`age=7`）、
         # 高植株的上下半（`half`）、台阶是否双层（`type`）。
@@ -296,7 +313,8 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
         return _match_block_probability(node, ctx)
 
     if kind in NEUTRAL_CONDITIONS:
-        # 与「箱子给什么」无关，按恒成立处理。
+        # 与「箱子给什么」无关，按恒成立处理；记一条假设，避免静默。
+        ctx.assume(f"条件 {kind} 按中性计")
         return 1.0
 
     if kind == "minecraft:random_chance":
@@ -325,7 +343,13 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
             # 8 个 `abandoned_camp_map` 条目各自排除一个群系，一乘全成 0，
             # 于是 `abandoned_camp_map` 永远没有期望。
             if _cond_type(inner) in NEUTRAL_CONDITIONS:
-                ctx.assume("群系排他条件（inverted location_check）按中性计")
+                if (
+                    _cond_type(inner) == "minecraft:damage_source_properties"
+                    and ctx.entity_drop
+                ):
+                    ctx.assume("inverted(damage_source_properties) 在普通击杀下按成立计")
+                else:
+                    ctx.assume("inverted 中性条件按中性计")
                 return 1.0
             return 1.0 - _condition_probability(inner, ctx, depth + 1)
         ctx.skip("inverted 缺 term")
@@ -859,6 +883,14 @@ def _entry_contribution(
     return out, total
 
 
+def _has_damage_source(entry: Entry) -> bool:
+    """条目条件树里是否含 `damage_source_properties`。"""
+    return any(
+        "damage_source_properties" in str(condition)
+        for condition in entry.conditions
+    )
+
+
 def _table_contribution(
     table: Table,
     ctx: _Ctx,
@@ -879,6 +911,41 @@ def _table_contribution(
         weights = pool.weight_total
         if not pool.entries or weights <= 0:
             continue
+        # 同一池里用伤害来源条件互斥的条目（岩浆怪：普通击杀的岩浆膏 vs
+        # 青蛙吃掉的三种蛙明灯）在条件确定后要从分母里剔除，否则不成立的
+        # 条目仍占权重，把成立条目的期望压到 1/4。
+        if any(_has_damage_source(entry) for entry in pool.entries):
+            probabilities = [
+                _conditions_probability(entry.conditions, ctx)
+                for entry in pool.entries
+            ]
+            if all(p <= 1e-12 or p >= 1.0 - 1e-12 for p in probabilities):
+                active = [
+                    entry
+                    for entry, probability in zip(pool.entries, probabilities)
+                    if probability > 1e-12
+                ]
+                active_weight = sum(entry.weight for entry in active)
+                if active_weight <= 0:
+                    continue
+                for entry in active:
+                    weight_share = entry.weight / active_weight
+                    share = rolls * pool_probability * weight_share
+                    entry_out, entry_total = _entry_contribution(
+                        entry,
+                        share,
+                        ctx,
+                        tables,
+                        depth,
+                        apply_conditions=False,
+                        var=var,
+                        select_prob=pool_probability * weight_share,
+                        enchanted=enchanted,
+                    )
+                    for item, value in entry_out.items():
+                        _add(out, item, value)
+                    total += entry_total
+                continue
         for entry in pool.entries:
             weight_share = entry.weight / weights
             share = rolls * pool_probability * weight_share
@@ -916,7 +983,12 @@ def expect(
     附魔变体（`enchanted`）并把被附魔的书记成 `enchanted_book`；不给则保持老口径。
     """
     table = tables.require(table_id)
-    ctx = _Ctx(tool_probability=tool_probability, tags=tags, enchants=enchants)
+    ctx = _Ctx(
+        tool_probability=tool_probability,
+        tags=tags,
+        enchants=enchants,
+        table_kind=table.kind or "",
+    )
     variance: dict[str, float] = {}
     enchanted: dict[str, dict[str, float]] = {}
     per_item, total = _table_contribution(

@@ -448,3 +448,114 @@ def test_enchant_randomly_records_variants_and_converts_books(tmp_path: Path) ->
     plain = expect("minecraft:chests/t", tables)
     assert plain.per_item["minecraft:book"] == pytest.approx(1.0)
     assert not plain.enchanted
+
+
+def test_entity_damage_source_conditions_are_not_neutral(tmp_path: Path) -> None:
+    """实体表的 `damage_source_properties` 不是恒成立；并且不成立的条目不占权重。"""
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "entities/test_mob": {
+                "type": "minecraft:entity",
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            item(
+                                "minecraft:ordinary",
+                                condition={
+                                    "type": "minecraft:inverted",
+                                    "term": {
+                                        "type": "minecraft:damage_source_properties",
+                                        "predicate": {
+                                            "source_entity": {
+                                                "minecraft:entity_type": "minecraft:frog"
+                                            }
+                                        },
+                                    },
+                                },
+                            ),
+                            item(
+                                "minecraft:frog_drop",
+                                condition={
+                                    "type": "minecraft:damage_source_properties",
+                                    "predicate": {
+                                        "source_entity": {
+                                            "minecraft:entity_type": "minecraft:frog"
+                                        }
+                                    },
+                                },
+                            ),
+                        ],
+                    }
+                ],
+            }
+        },
+    )
+    result = expect("minecraft:entities/test_mob", load([pack]))
+    # 普通击杀只命中 inverted 分支；如果 frog_drop 仍按 1.0 占权重，
+    # 两条各 1/2 会把 ordinary 压到 0.5。
+    assert result.per_item["minecraft:ordinary"] == pytest.approx(1.0)
+    assert "minecraft:frog_drop" not in result.per_item
+    assert any(
+        "damage_source_properties" in text for text in result.unsupported
+    ), "忽略的伤害来源条件必须记账"
+
+
+def test_entity_pool_damage_source_condition_zeroes_pool(tmp_path: Path) -> None:
+    """池级 `damage_source_properties` 同理：普通击杀拿不到该池。"""
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "entities/test_mob": {
+                "type": "minecraft:entity",
+                "pools": [
+                    {"rolls": 1, "entries": [item("minecraft:normal_drop")]},
+                    {
+                        "rolls": 1,
+                        "condition": {
+                            "type": "minecraft:damage_source_properties",
+                            "predicate": {
+                                "direct_entity": {
+                                    "minecraft:entity_type": "minecraft:fireball"
+                                }
+                            },
+                        },
+                        "entries": [item("minecraft:special_drop")],
+                    },
+                ],
+            }
+        },
+    )
+    result = expect("minecraft:entities/test_mob", load([pack]))
+    assert result.per_item["minecraft:normal_drop"] == pytest.approx(1.0)
+    assert "minecraft:special_drop" not in result.per_item
+    assert any("damage_source_properties" in text for text in result.unsupported)
+
+
+def test_chest_damage_source_condition_stays_neutral(tmp_path: Path) -> None:
+    """箱子表不受击杀上下文影响，仍是中性条件（不破坏既有宝箱期望）。"""
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "chests/t": {
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "condition": {
+                            "type": "minecraft:damage_source_properties",
+                            "predicate": {
+                                "source_entity": {
+                                    "minecraft:entity_type": "minecraft:frog"
+                                }
+                            },
+                        },
+                        "entries": [item("minecraft:loot")],
+                    }
+                ]
+            }
+        },
+    )
+    result = expect("minecraft:chests/t", load([pack]))
+    assert result.per_item["minecraft:loot"] == pytest.approx(1.0)
+    assert not result.unsupported

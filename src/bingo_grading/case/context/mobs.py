@@ -60,12 +60,15 @@ class MobsMixin:
         for set_id, variants in _structure_maps().members:
             for variant in variants:
                 variant_to_set[variant] = set_id
-        out: list[tuple[str, float, float, str]] = []
+        out: dict[str, tuple[float, float, str]] = {}
         for holder, rows in sorted(self._mob_spawn_index().items()):
             kind, _, name = holder.partition(":")
             if kind not in ("structure", "structure_template") or not name:
                 continue
-            set_id = variant_to_set.get(name, name)
+            if kind == "structure_template":
+                set_id = _structure_maps().set_for_template(name) or name
+            else:
+                set_id = variant_to_set.get(name, name)
             target = None
             for entity, value in rows.items():
                 if entity.split(":", 1)[-1] == mob_name:
@@ -86,8 +89,16 @@ class MobsMixin:
                     total += float(other)
             if total <= 0:
                 continue
-            out.append((set_id, float(weight), total, category))
-        return out
+            share = float(weight) / total
+            previous = out.get(set_id)
+            # 同一集合可能同时有 `structure:` 与 `structure_template:` 两类 holder
+            # （堡垒的岩浆怪）。按集合只保留机率最高那条，避免动作 ID 撞车。
+            if previous is None or share > previous[0] / previous[1]:
+                out[set_id] = (float(weight), total, category)
+        return [
+            (set_id, weight, total, category)
+            for set_id, (weight, total, category) in out.items()
+        ]
 
 
     def raid_spawns(

@@ -67,18 +67,21 @@ class MiningMixin:
 
         estimates = []
         is_ore = any(row.stat_type == "ore_density" for row in rows)
-        # 矿石默认不许挑群系。只有两种情况例外：真按群系过滤的那几种
-        # （见 `mining.BIOME_SPECIFIC_ORES`），或者「就地挖」算不出来
-        # （下界矿石的 `ore_density` 不带 `by_section`，合并会失败）——
-        # 后者不能把整条路判死，只能退回逐群系。
-        allow_biome = (
-            (not is_ore)
-            or subject in self.biome_specific_ores(dimension=dimension)
-            or local is None
+        # 默认不许挑群系：只有「群系特异」的主体（矿石看 `biome_specific_ores`，
+        # 非矿石看 `biome_specific_blocks`）才允许专门去某群系并付路费；
+        # 或者「就地挖」算不出来（下界矿石的 `ore_density` 不带 `by_section`，
+        # 合并会失败）时退回逐群系，不能把整条路判死。
+        specific = (
+            self.biome_specific_ores(dimension=dimension)
+            if is_ore
+            else self.biome_specific_blocks(dimension=dimension)
         )
+        allow_biome = subject in specific or local is None
         for row in rows:
-            if not allow_biome:
-                break
+            # 不允许挑群系时只跳过群系级行；维度级行（全图平均）仍然要参与，
+            # 否则像红石火把这种只靠维度级行凑够样本的方块会丢掉矿脉来源。
+            if row.biome and not allow_biome:
+                continue
             try:
                 estimate = estimate_from_row(
                     row,

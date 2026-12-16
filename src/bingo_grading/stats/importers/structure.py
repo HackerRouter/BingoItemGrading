@@ -38,6 +38,7 @@ from pathlib import Path
 
 from datapack_canon.util.ident import local_id
 
+from ... import structure_spawners
 from ..model import WorldStat
 
 INDEX = "structure-interior.json"
@@ -411,7 +412,12 @@ def build_measured(
                 ("entities", "entities_per_start"),
                 ("blocks", "blocks_per_start"),
             ):
-                per_start = _per(item.get(source) or {}, starts)
+                counts = item.get(source) or {}
+                if source == "spawners":
+                    # 结构 BB 会扫到附近地牢 / 矿道的刷怪笼；只保留这个变体
+                    # 真正会生成的 `mob_spawner` / `trial_spawner` 类型。
+                    counts = structure_spawners.filter_counts(subject, counts)
+                per_start = _per(counts, starts)
                 if per_start:
                     value[target] = per_start
             # `spawnedPerStart` 已经是「每处几个」（采集侧拿 `spawnedTotal / starts` 算好再写出），
@@ -428,8 +434,8 @@ def build_measured(
 
             # 刷怪笼的「上限」类参数：SpawnCount / MaxNearbyEntities / SpawnRange。
             # 是实测区间（不是速率），下游用来判断刷怪笼的产能上限。
-            caps = item.get("spawnerCaps")
-            if isinstance(caps, dict) and caps:
+            caps = structure_spawners.filter_counts(subject, item.get("spawnerCaps"))
+            if caps:
                 value["spawner_caps"] = caps
 
             rows.append(
@@ -527,7 +533,10 @@ def _measured_spawner_extras(run_dir: Path) -> dict[str, dict]:
                 ("spawners", "spawners_per_start"),
                 ("entities", "entities_per_start"),
             ):
-                per_start = _per(item.get(source) or {}, starts)
+                counts = item.get(source) or {}
+                if source == "spawners":
+                    counts = structure_spawners.filter_counts(subject, counts)
+                per_start = _per(counts, starts)
                 if per_start:
                     extra[target] = per_start
             # `spawnedPerStart` 已是每处量（见 `build_measured` 里的说明）。
@@ -540,8 +549,8 @@ def _measured_spawner_extras(run_dir: Path) -> dict[str, dict]:
                 }
                 if per_start_spawned:
                     extra["spawned_per_start"] = per_start_spawned
-            caps = item.get("spawnerCaps")
-            if isinstance(caps, dict) and caps:
+            caps = structure_spawners.filter_counts(subject, item.get("spawnerCaps"))
+            if caps:
                 extra["spawner_caps"] = caps
             if extra:
                 extras.setdefault(subject, {}).update(extra)

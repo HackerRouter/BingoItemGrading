@@ -24,7 +24,7 @@ def graph_path(label: str, override: str | None) -> Path:
 
 
 def stats_path(pack: str, override: str | None) -> Path:
-    """本项目自己的统计快照**目录**（`meta.json` + `spatial.jsonl` + `facts.jsonl`）。"""
+    """本项目自己的统计快照**目录**（`meta.json` + `spatial.jsonl.gz` + `facts.jsonl`）。"""
     if override:
         return Path(override)
     return paths.STATS_ROOT / pack

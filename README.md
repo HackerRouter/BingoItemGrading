@@ -32,7 +32,7 @@ Minecraft Bingo 地形包物品固有难度评分。给定一个地形包的可�
 
 两个上游项目的**源码目录位置可配**（见下文「外部数据」），产物由 `bg data sync` 复制进 `data/`。`data/stats/<pack_version>/` 是采集侧一次运行的加工结果（含 `target.json`：种子、地形包哈希、jar 哈希），`26.3` 只是当前目录名。
 
-`data/stats/<pack_version>/` 存成三个文件：`meta.json`（布局版本、去重后的 `note` / `derived_from` / `provenance`）、`spatial.jsonl`（可回退的空间测量）、`facts.jsonl`（按名字精确连接的命名事实）。结构、矿石、斑块、方块密度与战利品期望均已覆盖；敲对生物密度无法从静态存档测得，改由刷怪规则事实推出。
+`data/stats/<pack_version>/` 存成三个文件：`meta.json`（布局版本、去重后的 `note` / `derived_from` / `provenance`）、`spatial.jsonl.gz`（可回退的空间测量，读取兼容旧的 `spatial.jsonl`）、`facts.jsonl`（按名字精确连接的命名事实）。结构、矿石、斑块、方块密度与战利品期望均已覆盖；敲对生物密度无法从静态存档测得，改由刷怪规则事实推出。
 
 ## 环境
 
@@ -162,7 +162,7 @@ flowchart LR
     uroot -->|"index slots"| slots["slots.jsonl"]
     srcidx -->|"index slots"| slots
     srcidx -->|"index actions"| actions["actions.jsonl"]
-    uroot -->|"data ingest"| snap["data/stats/#lt;pack#gt;/<br/>spatial.jsonl · facts.jsonl"]
+    uroot -->|"data ingest"| snap["data/stats/#lt;pack#gt;/<br/>spatial.jsonl.gz · facts.jsonl"]
     snap -->|"stat"| value["值 + 命中的行 + 回退层数"]
     knowledge["data/knowledge/*.toml"] -->|"plan"| costagg["代价聚合<br/>TU / 亮度 / 等级"]
     snap -->|"plan"| costagg

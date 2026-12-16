@@ -158,16 +158,22 @@ PORTAL_BUILD_SECONDS = 3.2
 # 击杀是并行在等待窗口里的。用的人取 `max(这个值, KILL_SECONDS)`。
 SPAWNER_WAIT_SECONDS = 25.0
 
-# 试炼刷怪笼（`trial_spawner`）的刷新周期，比传统刷怪笼快一个数量级。
+# 试炼刷怪笼（`trial_spawner`）**批内**补怪周期，比传统刷怪笼快一个数量级。
 #
 # 数据在 `facts/spawner_config.jsonl`：`ticks_between_spawn` 是 20 或 160 tick
 # （近战/远程 20，缓慢远程 160），每次补 `simultaneous_mobs`（3–4）只。
 # 最慢的 `slow_ranged` 也是 160 / 4 = 40 tick = **2 秒一只**，已经快过
-# `KILL_SECONDS`，所以实际瓶颈是玩家输出而不是刷怪。这里取最慢的 2 秒当
+# `KILL_SECONDS`，所以批内实际瓶颈是玩家输出而不是刷怪。这里取最慢的 2 秒当
 # 等待项，乘不乘都在 `max()` 里被击杀时间盖住。
+#
+# **它不是无限刷怪笼**：每只试炼刷怪笼一轮只刷 `total_mobs` 只（默认 6），
+# 刷完 / 打完进 `COOLDOWN`，`target_cooldown_length` 默认 36000 tick = 30 分钟；
+# 冷却结束后才能再来一轮。`mob_spawner` 才是无限刷、只付 25s/只。
 #
 # **不要拿 `SPAWNER_WAIT_SECONDS` 给它**：那是 `mob_spawner` 的 200–800 tick。
 TRIAL_SPAWNER_WAIT_SECONDS = 2.0
+TRIAL_SPAWNER_DEFAULT_TOTAL_MOBS = 6.0
+TRIAL_SPAWNER_COOLDOWN_SECONDS = 1800.0
 
 # 袭击每一波之间的间隙：上一波清干净、下一波在村外刷出来、玩家跑过去。
 # 波次本身由刷怪表给出（overworld 袭击 7 波），这里只补「等下一波出现」的时间。
@@ -309,6 +315,10 @@ TURTLE_EGG_HATCH_SECONDS = 5400.0
 # 10% 剩余时间，那是加速手段，不作为基准）。所以孵化和成长是两段独立等待，
 # 加起来才是「一颗蛋变成一格鳞甲」的时间。
 TURTLE_GROW_SECONDS = 1200.0
+
+# 蝌蚪长成青蛙：`Tadpole.ticksToBeFrog = 24000`，即 20 分钟（1200 秒）。
+# 青蛙吃小岩浆怪才掉对应变种的蛙明灯；这个等待是拿到青蛙的一次性前置。
+TADPOLE_GROW_SECONDS = 1200.0
 
 # 嗅探兽：蛋孵出幼兽、幼兽长成成年兽，两段都不是随机刻。
 #
@@ -689,11 +699,13 @@ FISH_WATER_BIOMES = frozenset(
 #
 # 不在这个集合里的矿石一律按「就地挖」定价（密度取所有群系合并采样）。
 # 新增前先看 `ore_density` 的离散度，别凭印象加。
-# 判「这个矿石真按群系过滤」的密度比阈值：最富群系 ÷ 中位群系。
+# 判「主体真按群系过滤/群系特产」的密度比阈值：最富群系 ÷ 中位群系。
 # 实测（26.3、ore_density 群系行）：copper 2.6、gold 7.6、emerald 627、
 # deepslate_emerald ∞；coal 2.4、iron 1.2、diamond 1.2、redstone 1.2。
 # 2.5 正好把前四种与其余分开，与手写的 `BIOME_SPECIFIC_ORES` 完全一致。
-# 下游用 `CaseContext.biome_specific_ores()` 现场派生；这个常量只是数据缺失时的兜底。
+# 非矿石方块的群系级 `block_density` 也用同一阈值派生群系特产（木头、沙、陶瓦等）。
+# 下游用 `CaseContext.biome_specific_ores()` / `biome_specific_blocks()` 现场派生；
+# 这个常量只是矿石数据缺失时的兜底集合之一。
 BIOME_SPECIFIC_ORE_RATIO = 2.5
 
 BIOME_SPECIFIC_ORES: frozenset[str] = frozenset(

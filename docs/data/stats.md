@@ -73,8 +73,9 @@
 - **群系级**（`scope_level=biome`，来自 `biome-block-density`）：`per_chunk_density = biomes[].blocks[id] / chunkEquivalent`，`by_section[段].per_chunk = 段内数量 / chunkEquivalent`，带 `equivalent_chunks`。回答「去这个群系能挖到多少」。
   导入时该维度的群系级 `block_density` 整批替换（`ore-stats` 的 `bulk` 旧行是 `surface` 口径且含零值，被 `biome-block-density` 的全量三维行覆盖）；只写非零方块。
   `mining()` 的「就地挖」用 `equivalent_chunks` 加权合并群系行；需要**维度级总量**的消费点（地表/洞穴采集、`block_search_cost`、紫颂类比值、结构方块摊派）必须显式排除 `row.biome`，否则会拿最富群系当全图密度。
+  群系级 `block_density` 的「群系特产」现场派生（`CaseContext.biome_specific_blocks()`）：最富群系 ÷ 中位 ≥ 2.5（与矿石同一阈值），只统计 `reliable` 非 false 且 `total_blocks >= MIN_DENSITY_BLOCKS` 的群系行，单群系方块（如蘑菇岛菌丝、繁茂洞穴孢子花）也算特产。`mining()` 只允许群系特产挑选群系并付路费；石头、泥土这类普通方块一律按「就地挖」合并密度，避免挑到采样噪声的高端。
 
-`biome_profile` 来自 `biome-block-density`（`in-situ` 口径）：`sections` 的 `blocks` 是该群系该 16 格区段的可挖固体数，`mean_y` / `median_y` 按 `blocks` 加权。地下群系（`spawn_distribution.underground_biome_weights` 占列比例 ≥ 1%）的水平到达用地下占列比例算，三维到达按 `mean_y` 从地表 `surface_y_for` 用竖井口径 `descend_cost` 计价——`mining()` 的 `estimate` 本身已含从地表挖到矿段的竖井，那里调用 `biome_search_cost(..., include_descent=False)` 只收水平段，避免重复收打洞。群系到达的水平距离统一用 `½·√(A_avg ÷ area_fraction)`：`A_avg` 是**本维度平均群系斑块面积**（`A_avg = 1 / Σ_b (area_fraction_b ÷ mean_area_b)`，主世界 ≈ 321 格²），度量的是「跨越其他群系」的路程，不是横穿目标群系内部的距离；目标群系只通过 `area_fraction`（地下群系用占列比例）出现。`biome_patch` 不可用时退回 256 格²。
+`biome_profile` 来自 `biome-block-density`（`in-situ` 口径）：`sections` 的 `blocks` 是该群系该 16 格区段的可挖固体数，`mean_y` / `median_y` 按 `blocks` 加权。地下群系（`spawn_distribution.underground_biome_weights` 占列比例 ≥ 1%）的水平到达用地下占列比例算，三维到达按 `mean_y` 从地表 `surface_y_for` 用竖井口径 `descend_cost` 计价——`mining()` 的 `estimate` 本身已含从地表挖到矿段的竖井，那里调用 `biome_search_cost(..., include_descent=False)` 只收水平段，避免重复收打洞。群系到达的水平距离统一用 `½·√(A_avg ÷ area_fraction)`：`A_avg` 是**本维度平均群系斑块面积**（`A_avg = 1 / Σ_b (area_fraction_b ÷ mean_area_b)`，主世界 ≈ 321 格²），度量的是「跨越其他群系」的路程，不是横穿目标群系内部的距离；目标群系只通过 `area_fraction`（地下群系用占列比例）出现。`water_search_cost`（找最近水域）同步改用同一个 `A_avg`，不再用候选水域群系自己的 `mean_area`。`biome_patch` 不可用时退回 256 格²。
 
 `ore_density` 与 `ore_exposure` 是两个口径，不能互换（[ADR 0012](adr/0012-biome-ore-density-without-exposure.md)）：
 
@@ -130,7 +131,7 @@
 
 `bg data ingest` 读世界统计收集侧的一次运行目录，产出：
 
-- `data/stats/<pack_version>/spatial.jsonl`：可回退的空间测量（9 类，按 `scope_level` 分层）。
+- `data/stats/<pack_version>/spatial.jsonl.gz`：可回退的空间测量（9 类，按 `scope_level` 分层）；行数多且 `by_section` 嵌套深，默认 gzip 存储（读盘兼容旧的 `spatial.jsonl`）。
 - `data/stats/<pack_version>/facts.jsonl`：命名事实（4 类：结构内容、战利品期望、交易报价、刷怪规则）。
 - `data/stats/<pack_version>/meta.json`：布局版本、地形包版本与去重后的 `note` / `derived_from` / `provenance` 表（行内只存下标 `m`）。
 - `data/stats/<pack_version>/target.json`：溯源——Minecraft 版本、种子与 `seedMode`、地形包 ID 与内容哈希、`serverJarSha256`、扫描范围。这是「这批统计属于哪个地形包」的唯一凭据。
@@ -218,8 +219,8 @@ v3 只改了结构行的形状：`set` 可为 `null`（读不到结构集合表�
 
 ## 快照
 
-快照是 `data/stats/<pack_version>/` 下的三个文件（`meta.json` / `spatial.jsonl` / `facts.jsonl`），
-一行一条，由脚本以 UTF-8 写出。空间测量与命名事实分开，是因为两者的查询方式不同：
+快照是 `data/stats/<pack_version>/` 下的三个文件（`meta.json` / `spatial.jsonl.gz` / `facts.jsonl`），
+一行一条，由脚本以 UTF-8 写出；`spatial.jsonl.gz` 用固定 `mtime` 压缩保证逐字节可复现。空间测量与命名事实分开，是因为两者的查询方式不同：
 前者按 `scope_level` 回退，后者按 `(stat_type, subject, condition)` 精确连接。
 `note` / `derived_from` / `provenance` 在 `meta.json` 里去重存放，行内只存下标 `m`。
 快照由 `bg data ingest` 生成，`pack_version` 是这次采集运行的输入标识，不是能力边界：

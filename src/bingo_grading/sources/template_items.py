@@ -121,6 +121,26 @@ class TemplateItems:
         self._structures = structures
         self._refs = refs
 
+    @staticmethod
+    def _per_start(templates: dict[str, float], template: str) -> float:
+        """查某个模板在该结构里的每处出现次数。
+
+        采集侧对部分结构（`minecraft:mansion` / `minecraft:end_city`）只输出
+        模板 basename（`1x1_b5` / `ship`），而 `facts/template.jsonl` 是完整
+        相对路径（`woodland_mansion/1x1_b5` / `end_city/ship`）。先精确匹配，
+        找不到再按 basename 唯一匹配；有多个同名模板时不猜。
+        """
+        direct = templates.get(template)
+        if direct:
+            return float(direct)
+        base = template.rsplit("/", 1)[-1]
+        matches = [
+            value
+            for key, value in templates.items()
+            if key.rsplit("/", 1)[-1] == base
+        ]
+        return float(matches[0]) if len(matches) == 1 else 0.0
+
     def sites(self, container: str, item: str) -> tuple[Site, ...]:
         """装了 `item` 的 `container` 出现在哪些结构里、每处几个。"""
         counts = (self._refs.get(container) or {}).get(item)
@@ -130,7 +150,7 @@ class TemplateItems:
         for structure, templates in self._structures.items():
             total = 0.0
             for template, copies in counts.items():
-                per_start = templates.get(template)
+                per_start = self._per_start(templates, template)
                 if per_start:
                     total += per_start * copies
             if total > 0:

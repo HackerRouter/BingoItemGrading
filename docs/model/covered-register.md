@@ -54,7 +54,7 @@ C12（结构间距只有全域值）。
 | 箱子口径 | 分表箱数（`loot_tables_per_site`）+ 行程按 `per_use` | `netherite_ingot` 9.17 → 45 |
 | 维度感知 | `block_dimension` / `structure_dimension` | 下界矿石路线不再缺席 |
 | 结构搜索 | 地牢用体积占比法 | 与手写 case 的 13.6 一致 |
-| 挖矿的群系口径 | 默认「就地挖」（所有群系按 `equivalent_chunks` 加权合并）；`biome_specific_ores()` 现场派生「真按群系过滤」的矿种（最富群系 ÷ 中位 ≥ 2.5，实测正好 copper/gold/emerald/deepslate_emerald），它们允许专门去某群系并付路费；群系级 `block_density` 同样按此比较 | `coal` 挖煤 4.74 → 12.96（改走箱子 6.54）、`diamond_ore` 不再被当成便宜来源 |
+| 挖矿的群系口径 | 默认「就地挖」（所有群系按 `equivalent_chunks` 加权合并）；`biome_specific_ores()` 现场派生「真按群系过滤」的矿种（最富群系 ÷ 中位 ≥ 2.5，实测正好 copper/gold/emerald/deepslate_emerald），它们允许专门去某群系并付路费；群系级 `block_density` 同理由 `biome_specific_blocks()` 派生群系特产（木头、沙、陶瓦、紫颂等，单群系方块也算；普通方块按就地挖） | `coal` 挖煤 4.74 → 12.96（改走箱子 6.54）、`diamond_ore` 不再被当成便宜来源 |
 | 矿物暴露率 | `ore_exposure.avgAirExposed` → `_ore_cave_parts()`，矿石终于是有 `mine:cave:` | `diamond` 26.01 → **9.55**、`coal` 6.54 → 3.05 |
 | 竖井 | `data/knowledge/[structure_depths]` + `descend_cost` | 试炼大厅从「地表跑 150 格」变成「+83 格竖井」 |
 | 首件口径 | `bg grade`（`whole_cost_tu`） | 一趟 100 个箱子不再摊成每件几分钱 |

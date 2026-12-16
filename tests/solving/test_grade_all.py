@@ -7,10 +7,13 @@ import pytest
 from bingo_grading.case.context import CaseContext
 from bingo_grading.sources import actions
 
-pytestmark = pytest.mark.skipif(
-    not pytest.importorskip("bingo_grading.paths").STATS_ROOT.joinpath("26.3", "spatial.jsonl").exists(),
-    reason="需要统计快照",
-)
+
+def _has_snapshot() -> bool:
+    stats = pytest.importorskip("bingo_grading.paths").STATS_ROOT / "26.3"
+    return (stats / "spatial.jsonl.gz").exists() or (stats / "spatial.jsonl").exists()
+
+
+pytestmark = pytest.mark.skipif(not _has_snapshot(), reason="需要统计快照")
 
 
 @pytest.fixture(scope="module")

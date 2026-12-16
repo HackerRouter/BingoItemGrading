@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -161,6 +162,7 @@ def test_hostile_mob_falls_back_to_spawner(ctx: CaseContext) -> None:
         r.item == "capability:minecraft:nether_complexes"
         for r in spawners[0].requires
     ), "刷怪笼来源没挂下界要塞行程"
+    assert math.isinf(spawners[0].capacity), "mob_spawner 应无限刷，不按 per_start 限量"
     solved = solve(built.actionset(), "minecraft:blaze_rod", 1.0)
     assert solved.plan.feasible, "烈焰棒仍然算不出可行路线"
     assert solved.plan.cost < 700.0
@@ -175,6 +177,43 @@ def test_dungeon_depth_split_is_imported(ctx: CaseContext) -> None:
     for layer in by_depth.values():
         assert layer["count"] > 0
         assert layer["containers_per_dungeon"] > 0
+
+
+def test_smelt_mob_drops_require_flint_and_steel(ctx: CaseContext) -> None:
+    """`:smelt` 生物掉落：击杀直接掉熟食，前置用打火石点燃。"""
+    built = actions.build(ctx, "minecraft:cooked_chicken")
+    action = next(
+        a for a in built.actionset().actions
+        if a.action_id == "kill:cooked_chicken:chicken"
+    )
+    assert any(
+        req.item == "minecraft:flint_and_steel" and req.mode == "once"
+        for req in action.requires
+    )
+
+
+def test_structure_template_spawn_holders_map_to_sets(ctx: CaseContext) -> None:
+    """`structure_template:` holder 要反查结构集合，不能直接当独有路径。"""
+    assert ctx.structure_spawn_weights("minecraft:spider") == [
+        ("minecraft:woodland_mansions", 1.0, 1.0, "")
+    ]
+    assert ctx.structure_spawn_weights("minecraft:magma_cube") == [
+        ("minecraft:nether_complexes", 1.0, 1.0, "")
+    ]
+
+
+def test_template_item_binding_matches_prefixed_template() -> None:
+    from bingo_grading.sources.template_items import load
+
+    sites = load("26.3").sites("minecraft:trapped_chest", "minecraft:ender_pearl")
+    assert sites and sites[0].structure == "minecraft:mansion"
+
+
+def test_book_loot_node_yields_enchanted_book(ctx: CaseContext) -> None:
+    built = actions.build(ctx, "minecraft:book")
+    ids = {a.action_id for a in built.actionset().actions}
+    assert "fish:enchanted_book:treasure" in ids
+    assert "barter:enchanted_book:piglin_bartering" in ids
 
 
 def test_nether_portal_has_two_constructions(ctx: CaseContext) -> None:
@@ -357,3 +396,88 @@ def test_wandering_trader_uses_own_capability(ctx: CaseContext) -> None:
     assert all(
         "wandering_trader" not in step.action_id for step in solved.plan.steps
     ), "流浪商人路线不该被当成可达"
+
+
+def test_ruined_portal_fake_spawner_is_filtered_out(ctx: CaseContext) -> None:
+    """`ruined_portal` 的刷怪笼是结构 BB 重叠误采，不能进入 mob_source。"""
+    for mob in ("minecraft:skeleton", "minecraft:spider"):
+        assert all(
+            structure != "minecraft:ruined_portals"
+            for structure, *_rest in ctx.structure_mob_sources(mob)
+        )
+    built = actions.build(ctx, "minecraft:spider_eye")
+    aset = built.actionset()
+    ids = {a.action_id for a in aset.actions}
+    assert "spawner:spider_eye:spider:ruined_portals" not in ids
+    assert "spawner:spider_eye:spider:woodland_mansions" in ids
+    spawner = aset.get("spawner:spider_eye:spider:woodland_mansions")
+    assert math.isinf(spawner.capacity), "mob_spawner 找到一处后应无限刷"
+
+
+def test_trial_spawner_is_finite_with_cooldown(ctx: CaseContext) -> None:
+    """试炼刷怪笼每轮有限，之后要等冷却；不能按无限 mob_spawner 计价。"""
+    built = actions.build(ctx, "minecraft:breeze_rod")
+    aset = built.actionset()
+    first = aset.get("spawner:breeze_rod:breeze:trial_chambers")
+    assert first is not None, "试炼刷怪笼的首轮动作缺失"
+    assert math.isfinite(first.capacity) and first.capacity > 0
+    cooldown = aset.get("spawner:breeze_rod:breeze:trial_chambers:cooldown")
+    assert cooldown is not None, "冷却后的重复轮次缺失"
+    assert math.isinf(cooldown.capacity)
+    assert cooldown.cost > first.cost, "冷却轮次应明显贵于首轮"
+
+
+def test_charged_creeper_heads_are_not_modeled_as_normal_drops(
+    ctx: CaseContext,
+) -> None:
+    """闪电苦力怕头颅不能生成普通苦力怕击杀路线，只留不可达占位动作。"""
+    built = actions.build(ctx, "minecraft:creeper_head")
+    aset = built.actionset()
+    own = [a for a in aset.actions if a.item == "minecraft:creeper_head"]
+    assert [a.action_id for a in own] == ["special:unmodeled:creeper_head"]
+    assert any(r.item == "capability:charged_creeper" for r in own[0].requires)
+    assert all(
+        not a.action_id.startswith(("roam:", "kill:", "haunt:", "spawner:"))
+        for a in own
+    )
+    assert not solve(aset, "minecraft:creeper_head", 1.0).plan.feasible
+
+
+def test_charged_creeper_does_not_pollute_wither_skeleton_drop(
+    ctx: CaseContext,
+) -> None:
+    """凋灵骷髅头应保留普通掉落的 2.5%，不能被 charged_creeper 记录撞成 1.0。"""
+    built = actions.build(ctx, "minecraft:wither_skeleton_skull")
+    aset = built.actionset()
+    haul = aset.get("haunt:wither_skeleton_skull:wither_skeleton:nether_complexes:pool")
+    assert haul is not None
+    assert haul.yields["minecraft:wither_skeleton_skull"] == pytest.approx(0.025)
+    assert aset.get("special:unmodeled:wither_skeleton_skull") is not None
+
+
+def test_froglight_requires_frog_and_nether_access(ctx: CaseContext) -> None:
+    """蛙明灯要带对应变种青蛙，不能由普通击杀岩浆怪直接掉。"""
+    built = actions.build(ctx, "minecraft:ochre_froglight")
+    aset = built.actionset()
+    action = aset.get("special:ochre_froglight:frog:magma_cube")
+    assert action is not None, "蛙明灯特殊掉落路线缺失"
+    required = {r.item for r in action.requires}
+    assert "minecraft:tadpole_bucket" in required
+    assert "capability:minecraft:nether_complexes" in required
+    assert any(name == "frog:grow" for name, _cost in action.overhead)
+    assert not any(
+        a.action_id.startswith(("haunt:ochre_froglight", "spawner:ochre_froglight"))
+        for a in aset.actions
+    )
+
+
+def test_ghast_music_disc_keeps_special_normal_kill_route(ctx: CaseContext) -> None:
+    """嘎斯特唱片不再由普通掉落期望给出，但仍按反弹火球的特殊场景保留。"""
+    built = actions.build(ctx, "minecraft:music_disc_tears")
+    roam = [
+        a
+        for a in built.actionset().actions
+        if a.action_id.startswith("roam:music_disc_tears:ghast:")
+    ]
+    assert roam, "嘎斯特唱片的特殊来源没接上"
+    assert roam[0].yields["minecraft:music_disc_tears"] == pytest.approx(1.0)

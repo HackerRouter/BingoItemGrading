@@ -393,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     sources.add_argument("--label", required=True, help="上游输出标签")
     sources.add_argument("--graph")
     sources.add_argument("--out")
-    sources.add_argument("--stats", help="统计快照目录；缺省取 data/stats/<label>/ （meta.json + spatial/facts.jsonl）")
+    sources.add_argument("--stats", help="统计快照目录；缺省取 data/stats/<label>/ （meta.json + spatial.jsonl.gz/facts.jsonl）")
     sources.add_argument("--pack-version", help="统计快照的包版本；缺省用 --label")
     sources.add_argument("--knowledge", default=str(paths.KNOWLEDGE_ROOT))
     sources.set_defaults(handler=cmd_sources_build)

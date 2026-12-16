@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+from ... import structure_spawners
 from .model import Sourced, _structure_maps, _with_wall_variants
 
 class ContentMixin:
@@ -116,9 +117,11 @@ class ContentMixin:
 
         两种来源分开算，成本模型不同：
 
-        - `spawners_per_start`：刷怪笼（键形如 `mob_spawner|blaze`）——**无限刷**，
-          在那儿等着就行，单价按「等一只」的周期摊。两种笼子的周期不是一个量级：
-          `mob_spawner` 是 200–800 tick，`trial_spawner` 是 20–160 tick 补一批；
+        - `spawners_per_start`：刷怪笼（键形如 `mob_spawner|blaze`）。
+          `mob_spawner` **无限刷**，单价按 25s/只摊；`trial_spawner` 每轮只刷
+          `total_mobs` 只（默认 6），随后冷却 30 分钟，是**有限**批次。
+          结构 BB 重叠会让别的结构的刷怪笼被算进来（ruined_portal 等），
+          这里按 `structure_spawners` 白名单只保留原版真实会有的键；
         - `entities_per_start`：结构自带、已生成好的（末地城每处 21 只潜影贝）——
           **一趟打完就没了**，单价按「一趟打完全部」摊。
 
@@ -143,6 +146,8 @@ class ContentMixin:
                 if not name or name != mob_name:
                     continue
                 if not isinstance(amount, (int, float)) or amount <= 0:
+                    continue
+                if not structure_spawners.allowed(row.subject, key):
                     continue
                 values.setdefault(f"{set_id}|{kind}", {})[row.subject] = float(amount)
             for key, amount in (row.value.get("entities_per_start") or {}).items():

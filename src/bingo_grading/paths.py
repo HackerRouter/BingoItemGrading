@@ -180,6 +180,16 @@ def template_facts(pack: str, override: str | None = None) -> Resolved:
     return Resolved(resolved.path / "facts" / "template.jsonl", resolved.layer)
 
 
+def spawner_config_facts(pack: str, override: str | None = None) -> Resolved:
+    """上游 `facts/spawner_config.jsonl`（试炼刷怪笼每轮刷怪与冷却配置）。"""
+    if override:
+        return Resolved(Path(override), OVERRIDE)
+    resolved = recipe_analysis(pack)
+    if resolved.layer == MISSING:
+        return resolved
+    return Resolved(resolved.path / "facts" / "spawner_config.jsonl", resolved.layer)
+
+
 def tag_facts(pack: str, override: str | None = None) -> Resolved:
     """上游 `tag.jsonl`（物品 / 方块 / 交易集标签）。战利品表的 `tag` 条目要它才能展开。"""
     if override:
