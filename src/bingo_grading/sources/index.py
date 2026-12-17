@@ -13,7 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .classify import SYNTHETIC_FAMILIES, classify, subject_of
+from .classify import SYNTHETIC_FAMILIES, classify, subjects_of
 from .closure import expand
 from .constants import INDEX_SCHEMA, INDEX_VERSION
 from .drops import DropIndex
@@ -153,7 +153,8 @@ class BuildResult:
         }
         lines = [json.dumps(header, ensure_ascii=False, sort_keys=True)]
         for record in sorted(
-            self.records, key=lambda item: (item.item, item.source_type, item.rule_ref)
+            self.records,
+            key=lambda item: (item.item, item.source_type, item.rule_ref, item.subject),
         ):
             lines.append(json.dumps(record.as_dict(), ensure_ascii=False, sort_keys=True))
         path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -218,96 +219,96 @@ def build(
             for cycle in closure.cycles:
                 result.cycled[cycle] += 1
 
-            subject = subject_of(rule, source_type)
-            structure_set: str | None = None
-            if source_type in ("mob_drop", "shear"):
-                # 剪切与击杀的对象是实体本身：`minecraft:sheep/black` 的密度
-                # 与白羊毛同为 `minecraft:sheep`。
-                stat_subject: str | None = base_entity(subject)
-            elif source_type in ("loot_table", "suspicious_block"):
-                # 箱子与考古点按结构集合测量，不按表路径。
-                # 必须用完整表路径匹配：`subject` 已降成裸名
-                # （`archaeology/trail_ruins_common` → `minecraft:trail_ruins_common`），
-                # 拿它匹配会丢掉类别前缀，一条也命中不了。
-                table_id = rule.meta.get("table")
-                key = table_id if isinstance(table_id, str) else subject
-                structure_set = structures.set_for_table(key)
-                stat_subject = structure_set
-            else:
-                stat_subject = subject
+            for subject in subjects_of(rule, source_type):
+                structure_set: str | None = None
+                if source_type in ("mob_drop", "shear"):
+                    # 剪切与击杀的对象是实体本身：`minecraft:sheep/black` 的密度
+                    # 与白羊毛同为 `minecraft:sheep`。
+                    stat_subject: str | None = base_entity(subject)
+                elif source_type in ("loot_table", "suspicious_block"):
+                    # 箱子与考古点按结构集合测量，不按表路径。
+                    # 必须用完整表路径匹配：`subject` 已降成裸名
+                    # （`archaeology/trail_ruins_common` → `minecraft:trail_ruins_common`），
+                    # 拿它匹配会丢掉类别前缀，一条也命中不了。
+                    table_id = rule.meta.get("table")
+                    key = table_id if isinstance(table_id, str) else subject
+                    structure_set = structures.set_for_table(key)
+                    stat_subject = structure_set
+                else:
+                    stat_subject = subject
 
-            if stat_subject is None:
-                result.unmapped_struct[subject] += 1
+                if stat_subject is None:
+                    result.unmapped_struct[subject] += 1
 
-            probability = probabilities.lookup(item, source_type, subject)
+                probability = probabilities.lookup(item, source_type, subject)
 
-            # 优先用战利品表算出来的期望；没有这项统计时才退回手工表。
-            derived = drops.yield_for(item, source_type, subject) if drops is not None else None
-            if derived is not None:
-                yield_per_trigger: float | None = float(derived[0])
-                yield_condition: str | None = derived[1]
-                yield_source: str | None = f"loot_expectation:{subject}"
-                probabilistic = yield_per_trigger < 1.0
-                probability_value: float | None = None
-            elif probability is not None:
-                yield_per_trigger = None
-                yield_condition = None
-                yield_source = "builtin_probabilities"
-                probabilistic = probability.probability < 1.0
-                probability_value = probability.probability
-            else:
-                yield_per_trigger = None
-                yield_condition = None
-                yield_source = None
-                probabilistic = False
-                probability_value = None
-            result.by_yield_source[yield_source or "none"] += 1
+                # 优先用战利品表算出来的期望；没有这项统计时才退回手工表。
+                derived = drops.yield_for(item, source_type, subject) if drops is not None else None
+                if derived is not None:
+                    yield_per_trigger: float | None = float(derived[0])
+                    yield_condition: str | None = derived[1]
+                    yield_source: str | None = f"loot_expectation:{subject}"
+                    probabilistic = yield_per_trigger < 1.0
+                    probability_value: float | None = None
+                elif probability is not None:
+                    yield_per_trigger = None
+                    yield_condition = None
+                    yield_source = "builtin_probabilities"
+                    probabilistic = probability.probability < 1.0
+                    probability_value = probability.probability
+                else:
+                    yield_per_trigger = None
+                    yield_condition = None
+                    yield_source = None
+                    probabilistic = False
+                    probability_value = None
+                result.by_yield_source[yield_source or "none"] += 1
 
-            # 方块只在结构里出现时，路线要看结构，不能看战利品表目录名。
-            block_sets: tuple[str, ...] = ()
-            structure_only = False
-            if source_type == "block_drop" and placement is not None:
-                block_fact = placement.of(subject)
-                if block_fact is not None and block_fact.structure_only:
-                    structure_only = True
-                    block_sets = placement.structure_sets(subject, structures)
-                    result.structure_only += 1
+                # 方块只在结构里出现时，路线要看结构，不能看战利品表目录名。
+                block_sets: tuple[str, ...] = ()
+                structure_only = False
+                if source_type == "block_drop" and placement is not None:
+                    block_fact = placement.of(subject)
+                    if block_fact is not None and block_fact.structure_only:
+                        structure_only = True
+                        block_sets = placement.structure_sets(subject, structures)
+                        result.structure_only += 1
 
-            route = decide(
-                source_type=source_type,
-                subject=subject,
-                prereq=closure.prereq,
-                rules=routes,
-                structure_set=structure_set,
-                block_sets=block_sets,
-                structure_only=structure_only,
-                exposure=exposure,
-            )
-            record = SourceRecord(
-                item=item,
-                source_type=source_type,
-                subject=subject,
-                route=route,
-                prereq=closure.prereq,
-                biomes=closure.biomes,
-                notes=closure.notes,
-                cycles=closure.cycles,
-                probabilistic=probabilistic,
-                probability=probability_value,
-                is_reverse=False,
-                primary_source_hint=None,
-                rule_ref=rule.id,
-                family=rule.family,
-                truncated=closure.truncated,
-                stat_subject=stat_subject,
-                structure_set=structure_set,
-                yield_per_trigger=yield_per_trigger,
-                yield_condition=yield_condition,
-                yield_source=yield_source,
-            )
-            result.records.append(record)
-            result.by_type[source_type] += 1
-            result.by_route[route] += 1
+                route = decide(
+                    source_type=source_type,
+                    subject=subject,
+                    prereq=closure.prereq,
+                    rules=routes,
+                    structure_set=structure_set,
+                    block_sets=block_sets,
+                    structure_only=structure_only,
+                    exposure=exposure,
+                )
+                record = SourceRecord(
+                    item=item,
+                    source_type=source_type,
+                    subject=subject,
+                    route=route,
+                    prereq=closure.prereq,
+                    biomes=closure.biomes,
+                    notes=closure.notes,
+                    cycles=closure.cycles,
+                    probabilistic=probabilistic,
+                    probability=probability_value,
+                    is_reverse=False,
+                    primary_source_hint=None,
+                    rule_ref=rule.id,
+                    family=rule.family,
+                    truncated=closure.truncated,
+                    stat_subject=stat_subject,
+                    structure_set=structure_set,
+                    yield_per_trigger=yield_per_trigger,
+                    yield_condition=yield_condition,
+                    yield_source=yield_source,
+                )
+                result.records.append(record)
+                result.by_type[source_type] += 1
+                result.by_route[route] += 1
         if len(result.records) == before:
             result.no_source_items.append(item)
             families = {rule.family for rule in graph.rules_for(node) if rule.family}

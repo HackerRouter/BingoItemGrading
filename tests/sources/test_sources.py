@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bingo_grading.sources import index as source_index
 from bingo_grading.sources import routes
-from bingo_grading.sources.classify import classify, subject_of
+from bingo_grading.sources.classify import classify, subject_of, subjects_of
 from bingo_grading.sources.closure import expand
 from bingo_grading.sources.knowledge import RouteRules
 
@@ -85,6 +85,78 @@ def test_subject_for_shared_trade_group_falls_back_to_trade_id() -> None:
         },
     )
     assert subject_of(trade, "trade") == "smith/1"
+
+
+def test_subjects_for_shared_trade_group_expands_applies_to() -> None:
+    """共享报价组一条规则要展开成每个适用职业的 `<profession>/<level>`。"""
+    trade = rule(
+        "trade:data/minecraft/villager_trade/smith/1/coal_emerald.json",
+        "item:minecraft:emerald",
+        ("assume:villager_trade",),
+        family="trades",
+        meta={
+            "applies_to": [
+                {"level": 1, "profession": "toolsmith"},
+                {"level": 1, "profession": "armorer"},
+                {"level": 1, "profession": "weaponsmith"},
+            ],
+            "level": 1,
+            "profession": None,
+            "shared_group": "common_smith",
+            "trade": "minecraft:smith/1/coal_emerald",
+        },
+    )
+    assert subjects_of(trade, "trade") == (
+        "armorer/1",
+        "toolsmith/1",
+        "weaponsmith/1",
+    )
+
+
+def test_subjects_without_applies_to_fall_back_to_group_subject() -> None:
+    trade = rule(
+        "trade:data/minecraft/villager_trade/smith/1/coal_emerald.json",
+        "item:minecraft:emerald",
+        ("assume:villager_trade",),
+        family="trades",
+        meta={"profession": None, "trade": "minecraft:smith/1/coal_emerald"},
+    )
+    assert subjects_of(trade, "trade") == ("smith/1",)
+
+
+def test_index_emits_one_record_per_shared_trade_profession() -> None:
+    """共享交易规则按 applies_to 产出多条来源记录，而不是只落组名。"""
+    from ..support import graph_of, probabilities, routes as route_rules
+
+    trade_rule = rule(
+        "trade:data/minecraft/villager_trade/smith/2/emerald_bell.json",
+        "item:minecraft:bell",
+        ("assume:villager_trade",),
+        family="trades",
+        meta={
+            "applies_to": [
+                {"level": 2, "profession": "armorer"},
+                {"level": 2, "profession": "toolsmith"},
+                {"level": 2, "profession": "weaponsmith"},
+            ],
+            "level": 2,
+            "profession": None,
+            "shared_group": "common_smith",
+            "trade": "minecraft:smith/2/emerald_bell",
+        },
+    )
+    result = source_index.build(graph_of([trade_rule]), probabilities(), route_rules())
+    records = [record for record in result.records if record.item == "minecraft:bell"]
+    assert [record.subject for record in records] == [
+        "armorer/2",
+        "toolsmith/2",
+        "weaponsmith/2",
+    ]
+    assert {record.stat_subject for record in records} == {
+        "armorer/2",
+        "toolsmith/2",
+        "weaponsmith/2",
+    }
 
 
 def test_closure_expands_intermediate_nodes() -> None:

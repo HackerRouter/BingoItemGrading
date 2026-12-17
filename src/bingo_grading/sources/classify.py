@@ -79,6 +79,37 @@ def subject_of(rule: Rule, source_type: str) -> str:
     return rule.id
 
 
+def _trade_applies_to(rule: Rule) -> tuple[str, ...]:
+    """共享报价组适用的全部 `<profession>/<level>`，按字符串排序去重。"""
+    applies_to = rule.meta.get("applies_to")
+    if not isinstance(applies_to, (list, tuple)):
+        return ()
+    out: set[str] = set()
+    for entry in applies_to:
+        if not isinstance(entry, dict):
+            continue
+        profession = entry.get("profession")
+        level = entry.get("level")
+        if isinstance(profession, str) and isinstance(level, (int, str)):
+            out.add(f"{profession}/{level}")
+    return tuple(sorted(out))
+
+
+def subjects_of(rule: Rule, source_type: str) -> tuple[str, ...]:
+    """一条规则产出的全部来源对象。
+
+    普通来源只有一个对象（与 `subject_of` 相同）；共享报价组的 `profession`
+    为空、`applies_to` 列出多个职业时，展开为每个适用职业一条来源，避免只
+    落到组名 `smith/1` 上而让 armorer 等职业没有来源记录。没有 `applies_to`
+    的旧数据回退到 `subject_of` 的组名，保持原行为。
+    """
+    if source_type == "trade" and not isinstance(rule.meta.get("profession"), str):
+        shared = _trade_applies_to(rule)
+        if shared:
+            return shared
+    return (subject_of(rule, source_type),)
+
+
 # 这些前缀下的子路径会撞名：`chests/trial_chambers/corridor` 与
 # `pots/trial_chambers/corridor` 剥掉前缀后都叫 `trial_chambers/corridor`，
 # 而 `loot_expectation` 里同名的只有完整路径。剥了前缀就一条也对不上。

@@ -417,6 +417,25 @@ def test_trade_alias_expands_smith(ctx: CaseContext) -> None:
     assert not any("报价里没有该物品" in reason for reason in built.uncovered)
 
 
+def test_shared_smith_offers_have_per_profession_actions(ctx: CaseContext) -> None:
+    """共享报价组按 applies_to 展开：铃铛要出现 armorer/2 等职业路径。"""
+    built = actions.build(ctx, "minecraft:bell")
+    trades = [
+        action for action in built.actionset().actions if action.action_id.startswith("trade:")
+    ]
+    armorer = next(
+        (
+            action
+            for action in trades
+            if action.action_id.startswith("trade:armorer/2:bell:")
+        ),
+        None,
+    )
+    assert armorer is not None, sorted(action.action_id for action in trades)
+    requires = {req.item: req.mode for req in armorer.requires}
+    assert requires.get("capability:villager:armorer/2") == "once"
+
+
 def test_wandering_trader_uses_own_capability(ctx: CaseContext) -> None:
     """流浪商人是随机遭遇，不能借用「去趟村庄」的行程。"""
     built = actions.build(ctx, "minecraft:acacia_log")
