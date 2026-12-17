@@ -200,6 +200,17 @@ C12（结构间距只有全域值）。
 （`pruned=0`），打开后会剪掉 2759 条（含 60 个 `roam:ender_pearl:enderman:<biome>` 段）——
 剪与不剪的**遍历顺序**不同，于是串味到了不同的值。
 
+2026-12-17 新基线（`build/all_2026-12-17.csv`，燃料/合成时间改动后）又见一组：
+8 个 `*_hanging_sign` 从 ~35 TU 跳到 ~527 TU（`birch_hanging_sign` 34.77 → 527.50；
+`crimson/warped_hanging_sign` +369.6）。链条：
+`craft:birch_hanging_sign → stripped_birch_log → transmute → wooden_axe(once)`，
+`wooden_axe` 的**首次**求值落在铜氧化链深处（`waxed_copper_block → copper_block → …
+→ waxed_oxidized_copper`，刮氧化要用斧），那里 `seen` 把 `craft:wooden_axe`
+（3 oak_planks + 2 stick）判死 → `loot:abandoned_camp` **509.673** 写进 memo
+（独立求值 12.66，40 倍）→ 所有用去皮木的物品都命中它。prune on/off 都是 527.5
+（`_probe_full_d` 的 off/d 相同），与 D 无关。
+`whole_cost / cost_tu > 3` 的物品数：旧基线 31 → 新基线 42（新增的就是这几个 hanging_sign）。
+
 偏差**不跨物品传播**：所有调用点都是 `memo={}` 或默认 `None`，没有任何地方把
 一件物品的 memo 交给另一件。所以它只发生在单次递归内部，且确定性可复现。
 `grade_table._rows_from_curves` 逐件新建 memo 正是这条原因。
