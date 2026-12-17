@@ -192,6 +192,43 @@ def test_smelt_mob_drops_require_flint_and_steel(ctx: CaseContext) -> None:
     )
 
 
+def test_smelt_fuel_is_a_selectable_consumable(ctx: CaseContext) -> None:
+    """熔炼燃料不是写死「挖煤」：木板 / 煤炭都是候选来源；原木类不进表。"""
+    built = actions.build(ctx, "minecraft:stone")
+    aset = built.actionset()
+    smelt = next(
+        a for a in aset.by_item().get("minecraft:stone", [])
+        if a.action_id == "smelt:stone#0"
+    )
+    fuel_reqs = [r for r in smelt.requires if r.item == "capability:smelt_fuel"]
+    assert fuel_reqs and fuel_reqs[0].mode == "per_use"
+    assert fuel_reqs[0].qty == pytest.approx(1.0)
+    fuel_ids = {
+        a.action_id for a in aset.by_item().get("capability:smelt_fuel", [])
+    }
+    assert {"smelt:fuel:coal", "smelt:fuel:oak_planks"} <= fuel_ids
+    assert "smelt:fuel:oak_log" not in fuel_ids
+    assert "smelt:fuel:crimson_planks" not in fuel_ids  # 下界菌木不可燃
+
+
+def test_craft_time_splits_hand_grid_and_table(ctx: CaseContext) -> None:
+    """合成手工耗时按 2×2 / 3×3 分两档（实测 3.60s / 4.96s）。"""
+    from bingo_grading import gamedata, units
+
+    built = actions.build(ctx, "minecraft:stone_brick_wall")
+    by_id = {a.action_id: a for a in built.actionset().actions}
+    # 木棍是 2×2 形状配方（["#", "#"]）；石砖墙是 3×3 形状配方（pattern 超过 2×2）。
+    hand = by_id["craft:stick#0"]
+    table = by_id["craft:stone_brick_wall#0"]
+    assert hand.cost == pytest.approx(
+        gamedata.CRAFT_SECONDS_HAND / units.SECONDS_PER_TU
+    )
+    assert table.cost == pytest.approx(
+        gamedata.CRAFT_SECONDS_TABLE / units.SECONDS_PER_TU
+    )
+    assert hand.cost < table.cost
+
+
 def test_structure_template_spawn_holders_map_to_sets(ctx: CaseContext) -> None:
     """`structure_template:` holder 要反查结构集合，不能直接当独有路径。"""
     assert ctx.structure_spawn_weights("minecraft:spider") == [

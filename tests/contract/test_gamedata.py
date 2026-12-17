@@ -40,3 +40,21 @@ def test_run_blocks_per_tu_matches_sprint_speed() -> None:
     """
     derived = units.SECONDS_PER_TU * gamedata.SPRINT_BLOCKS_PER_SECOND
     assert abs(units.RUN_BLOCKS_PER_TU - derived) / derived < 0.02
+
+
+def test_fuel_table_covers_wood_and_coal_but_not_nether_wood() -> None:
+    """燃料表：只收最优燃烧形态（木板，不含原木类）；下界菌木不可燃。"""
+    assert "minecraft:coal" in gamedata.FUEL_BURN_TICKS
+    assert "minecraft:oak_planks" in gamedata.FUEL_BURN_TICKS
+    # 原木/木头/去皮原木直接烧只有 300 tick，拆成 4 木板得 1200 tick：
+    # 原木类不列进燃料表（否则求解器为省合成费会选原木）。
+    assert "minecraft:oak_log" not in gamedata.FUEL_BURN_TICKS
+    assert "minecraft:stripped_oak_log" not in gamedata.FUEL_BURN_TICKS
+    assert "minecraft:oak_wood" not in gamedata.FUEL_BURN_TICKS
+    assert "minecraft:stick" in gamedata.FUEL_BURN_TICKS
+    assert "minecraft:bamboo" in gamedata.FUEL_BURN_TICKS
+    assert not any(
+        "crimson" in item or "warped" in item
+        for item in gamedata.FUEL_BURN_TICKS
+    )
+    assert all(ticks > 0 for ticks in gamedata.FUEL_BURN_TICKS.values())

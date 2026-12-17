@@ -7,7 +7,7 @@
 铁镐 ← 3 铁锭 + 2 木棍
 木棍 ← 2 木板            （配方原料是 `#planks`，已按 tag 展开）
 木板 ← 1 原木
-铁锭 ← 熔炼铁矿石          （时间与燃料由 `ctx.smelt` 计）
+铁锭 ← 熔炼铁矿石          （时间由 `ctx.smelt` 计；燃料是 `capability:smelt_fuel`）
 ```
 
 这里递归展开这条链，让引擎按普通物品给工具定价：挖矿动作挂一个 `once` 前置，
@@ -19,16 +19,22 @@ from __future__ import annotations
 import itertools
 import math
 
+from bingo_grading import gamedata
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import (
     ActionBundle,
     craft,
+    craft_seconds,
     mine_cave,
     mine_surface,
     mine_vein,
+    seconds,
     smelt,
 )
+from bingo_grading.plan import Action, Requirement
+from bingo_grading.plan.actions import MODE_PER_USE
 from bingo_grading.recipes import facts
+from bingo_grading.sources import constructs
 
 MAX_DEPTH = 8
 
@@ -217,6 +223,36 @@ def _ingredient_combos(
     return combos[:MAX_COMBOS], len(combos)
 
 
+def _ensure_smelt_fuel(
+    bundle: ActionBundle, ctx: CaseContext, *, depth: int, memo: dict
+) -> None:
+    """把燃料构造补进工具链动作集：`capability:smelt_fuel` 由各种可燃物产出。
+
+    与 `sources/constructs.py::smelt_fuel_constructs()` 用同一张燃料表，
+    并把燃料物品自己的获取链递归展开。
+    """
+    if bundle.extras.get("smelt_fuel"):
+        return
+    bundle.extras["smelt_fuel"] = True
+    for construct in constructs.smelt_fuel_constructs():
+        bundle.add(
+            Action(
+                action_id=construct.id,
+                item=construct.product,
+                cost=seconds(construct.seconds),
+                yields={construct.product: construct.amount},
+                requires=tuple(
+                    Requirement(name, qty, MODE_PER_USE)
+                    for name, qty in construct.inputs
+                ),
+                label=construct.label,
+                source=construct.source,
+            )
+        )
+    for name in gamedata.FUEL_BURN_TICKS:
+        ensure_tool(bundle, ctx, name, depth=depth, _memo=memo)
+
+
 def ensure_tool(
     bundle: ActionBundle,
     ctx: CaseContext,
@@ -249,6 +285,7 @@ def ensure_tool(
         if _memo is None
         else _memo
     )
+    _ensure_smelt_fuel(bundle, ctx, depth=depth, memo=memo)
     if item in memo["done"]:
         return True
     if item in memo["expanding"]:
@@ -329,6 +366,13 @@ def ensure_tool(
                         action_id=f"tool:craft:{item}{suffix}",
                         yields={item: conversion.yields},
                         inputs=ingredients,
+                        cost=seconds(
+                            craft_seconds(
+                                serializer=conversion.serializer,
+                                station=conversion.station,
+                                slot_qty=conversion.slot_qty,
+                            )
+                        ),
                         label=f"造 {item}（{_describe(conversion, ingredients)}）",
                     )
                 )

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 
 from dataclasses import dataclass, field
-from bingo_grading import units
+from bingo_grading import gamedata, units
 from bingo_grading.case.context import CaseContext, Sourced
 from bingo_grading.plan import Action, ActionSet, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
+from bingo_grading.sources.constructs import SMELT_FUEL
 
 
 
@@ -47,6 +48,30 @@ class ActionBundle:
 def seconds(value: float) -> float:
     """秒 → TU。案例里的耗时常量一律走这里，避免各处各写一遍除法。"""
     return value / units.SECONDS_PER_TU
+
+
+def craft_seconds(
+    *,
+    serializer: str = "",
+    station: str | None = None,
+    slot_qty: tuple[float, ...] = (),
+) -> float:
+    """合成一次的手工耗时（秒）：2×2 背包合成与 3×3 工作台分开算。
+
+    有形状配方是否超出 2×2 由 DatapackCanon 的 `pattern_needs_table`
+    按图案尺寸判定（超了会把 `station` 写成 `minecraft:crafting_table`）；
+    无序配方按原料格数（`sum(slot_qty)`）判定，超过 4 格才需要工作台。
+    其它工序（切石机 / 锻造台 / 酿造等）沿用 3×3 的耗时。
+    """
+    if station == "minecraft:crafting_table":
+        return gamedata.CRAFT_SECONDS_TABLE
+    if serializer == "minecraft:crafting_shaped":
+        return gamedata.CRAFT_SECONDS_HAND
+    if serializer == "minecraft:crafting_shapeless":
+        if sum(slot_qty) > 4:
+            return gamedata.CRAFT_SECONDS_TABLE
+        return gamedata.CRAFT_SECONDS_HAND
+    return gamedata.CRAFT_SECONDS_TABLE
 
 
 
@@ -91,7 +116,12 @@ def smelt(
     action_id: str | None = None,
     dimension: str | None = None,
 ) -> Action:
-    """熔炼：`batch` 个原料 → `batch` 个成品。燃料折进成本。"""
+    """熔炼：`batch` 个原料 → `batch` 个成品。
+
+    成本只含冶炼时间；燃料是 `per_use` 消耗品 `capability:smelt_fuel`
+    （一次熔炼一份），由 `sources/constructs.py` 里各可燃物的构造产出，
+    求解器会按最便宜的燃料（煤 / 木炭 / 木板 / 原木 / 木棍 / 竹子…）定价。
+    """
     cost, notes = ctx.smelt(batch, dimension=dimension)
     bundle.assumptions.extend(notes)
     bundle.record(action_id or f"smelt:{item}", cost)
@@ -99,7 +129,7 @@ def smelt(
         bundle,
         action_id=action_id or f"smelt:{item}",
         yields={item: batch},
-        inputs={raw: batch},
+        inputs={raw: batch, SMELT_FUEL: batch},
         cost=cost.value,
         label=f"熔炼 {batch:g} 个 {raw}",
         source="smelt",

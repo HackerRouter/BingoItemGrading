@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 from bingo_grading import gamedata
 from bingo_grading.case.context import CaseContext
-from bingo_grading.case.sources import ActionBundle, craft, seconds, smelt
+from bingo_grading.case.sources import ActionBundle, craft, craft_seconds, seconds, smelt
 from bingo_grading.plan import Action, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.recipes import facts
@@ -434,6 +434,9 @@ def _from_conversion(
     yields = {conversion.output: float(conversion.yields)}
     if conversion.serializer in SMELT_SERIALIZERS and len(inputs) == 1:
         raw = next(iter(inputs))
+        # 燃料构造（`capability:smelt_fuel` 的各种可燃物来源）随第一次熔炼展开。
+        if result.visit is not None:
+            result.visit(_constructs.SMELT_FUEL, 0)
         action = smelt(
             result.bundle,
             ctx,
@@ -448,7 +451,13 @@ def _from_conversion(
         action_id=f"craft:{_short(conversion.output)}#{position}",
         yields=yields,
         inputs=inputs,
-        cost=seconds(gamedata.CRAFT_SECONDS_PER_STEP),
+        cost=seconds(
+            craft_seconds(
+                serializer=conversion.serializer,
+                station=conversion.station,
+                slot_qty=conversion.slot_qty,
+            )
+        ),
         label=f"合成 {_short(conversion.output)}（{conversion.detail}）",
         source=layer or "recipe",
     )

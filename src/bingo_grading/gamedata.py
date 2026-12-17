@@ -54,9 +54,10 @@ SUSPICIOUS_SECONDS = 6.4
 
 # 一次合成的手工操作：摆材料、点几下。走到合成台的跑图不算在这里，
 # 合成台本身是 `once` 前置。
-# 人工测试（2026-11-22）：2×2 3.60s（n=34）、3×3 4.96s（n=36）。取 3×3——
-# 绝大多数配方要用工作台，2×2 只用于少量背包配方。
-CRAFT_SECONDS_PER_STEP = 5.0
+# 人工测试（2026-11-22）：2×2 3.60s（n=34）、3×3 4.96s（n=36），从打开工作台到结果进背包。
+# 2×2 在背包合成（含无序配方 ≤4 格），3×3 要摆工作台。
+CRAFT_SECONDS_HAND = 3.6
+CRAFT_SECONDS_TABLE = 4.96
 
 # 在结构里找到并走到「那一堆目标方块」的每块耗时。
 # 红石线、镶金黑石这类分散在结构内部，不像干草块那样一眼看到，按 1 秒/块算。
@@ -764,8 +765,41 @@ DEFAULT_BLOCK = "stone"
 # 因为高炉本身要先做出来（3 铁锭 + 5 铁锭 + 3 平滑石），对单个金锭不划算。
 SMELT_SECONDS = 10.0
 
-# 一份燃料能炼几次。煤炭 = 1600 tick = 8 次。
-SMELTS_PER_FUEL = 8
+# 一次熔炼烧掉的燃料时长（tick）。原版 `AbstractFurnaceBlockEntity` 每
+# 200 tick 烧制一个物品；一种燃料能烧几次 = burn_ticks / 200。
+SMELT_FURNACE_TICKS = 200.0
+
+# 燃料燃烧时长（tick）。数值来自原版 `AbstractFurnaceBlockEntity.getFuel()`
+# 的 `FuelValues`（1.21 系列）。燃料是**可选的消耗品**，每种可燃物一条构造。
+#
+# 只收「燃烧转化树」里的最优形态（直接烧最划算的）：
+# - 煤炭 / 木炭 1600、煤炭块 16000；
+# - 主世界 9 种木材的**木板** 300。一原木 → 4 木板，每块 300 tick = 1200 tick，
+#   是原木直接烧 300 tick 的 4 倍。原木 / 木头 / 去皮原木 / 去皮木头**不列**：
+#   它们每块也只有 300 tick，直接烧浪费 4 倍燃烧值，玩家会先拆成木板；
+#   列为候选只会让求解器为省一次合成手工费去选原木（和直觉相反）；
+# - 木棍 100、竹子 50、竹块 / 去皮竹块 / 竹木板 300。
+# 下界菌木（crimson/warped）不可燃；其余木材再加工品（工作台、告示牌、船、
+# 木制工具等）单次燃烧效率都不高于木板，不会成为最便宜燃料。
+FUEL_BURN_TICKS: dict[str, float] = {
+    "minecraft:coal": 1600.0,
+    "minecraft:charcoal": 1600.0,
+    "minecraft:coal_block": 16000.0,
+    "minecraft:stick": 100.0,
+    "minecraft:bamboo": 50.0,
+    "minecraft:bamboo_block": 300.0,
+    "minecraft:stripped_bamboo_block": 300.0,
+    "minecraft:bamboo_planks": 300.0,
+    "minecraft:oak_planks": 300.0,
+    "minecraft:spruce_planks": 300.0,
+    "minecraft:birch_planks": 300.0,
+    "minecraft:jungle_planks": 300.0,
+    "minecraft:acacia_planks": 300.0,
+    "minecraft:dark_oak_planks": 300.0,
+    "minecraft:mangrove_planks": 300.0,
+    "minecraft:cherry_planks": 300.0,
+    "minecraft:pale_oak_planks": 300.0,
+}
 
 # =====================================================================
 # 九、概率登记（战利品表算不出、只能手工登记）

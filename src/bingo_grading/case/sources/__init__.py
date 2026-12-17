@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from .bundle import ActionBundle, capability, craft, need, seconds, smelt
+from .bundle import ActionBundle, capability, craft, craft_seconds, need, seconds, smelt
 from .exposure import mine_cave, mine_surface
 from .loot import loot_site
 from .mining import descend_cost, mine_geode, mine_vein
@@ -27,6 +27,7 @@ __all__ = [
     "ActionBundle",
     "capability",
     "craft",
+    "craft_seconds",
     "descend_cost",
     "loot_site",
     "mine_cave",

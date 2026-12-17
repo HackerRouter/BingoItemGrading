@@ -566,6 +566,35 @@ END_CONSTRUCTS: tuple[Construct, ...] = (
     ),
 )
 
+# 熔炉燃料：`capability:smelt_fuel` 一份 = 一次熔炼（200 tick）所需的燃料量。
+#
+# 燃料在游戏里是**可选的**：前期没有煤就用木板/原木/木棍，木炭也能顶。以前
+# `ctx.smelt` 写死「挖煤」，既忽略了木板这类替代，又把一次下矿的竖井固定成本
+# 摊进 0.125 份煤里（1 个物品的熔炼价被抬高 20 TU）。现在每种可燃物一条构造，
+# 按 `burn_ticks / 200` 折算产出一份数，求解器自己挑最便宜的燃料。
+SMELT_FUEL = "capability:smelt_fuel"
+
+
+def smelt_fuel_constructs() -> tuple[Construct, ...]:
+    """所有可燃物 → `capability:smelt_fuel` 的构造（每种一条）。"""
+    out: list[Construct] = []
+    for item, burn_ticks in sorted(gamedata.FUEL_BURN_TICKS.items()):
+        short = item.split(":", 1)[-1]
+        amount = burn_ticks / gamedata.SMELT_FURNACE_TICKS
+        out.append(
+            Construct(
+                id=f"smelt:fuel:{short}",
+                product=SMELT_FUEL,
+                amount=amount,
+                inputs=((item, 1.0),),
+                seconds=0.0,
+                label=f"用 {short} 当熔炉燃料（{burn_ticks:g} tick = {amount:g} 次熔炼）",
+                source="game_rule:smelt_fuel",
+            )
+        )
+    return tuple(out)
+
+
 CONSTRUCTS: tuple[Construct, ...] = (
     NETHER_CONSTRUCTS
     + END_CONSTRUCTS
@@ -574,6 +603,7 @@ CONSTRUCTS: tuple[Construct, ...] = (
     + SNIFFER_CONSTRUCTS
     + ENCHANT_CONSTRUCTS
     + (CASTING,)
+    + smelt_fuel_constructs()
 )
 
 

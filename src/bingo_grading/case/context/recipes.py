@@ -181,33 +181,18 @@ class RecipesMixin:
         self,
         count: float,
         *,
-        fuel_subject: str = "minecraft:coal_ore",
-        fuel_items_per_smelt: float = 1.0 / gamedata.SMELTS_PER_FUEL,
         dimension: str | None = None,
     ) -> tuple[Sourced, list[str]]:
-        """熔炼 `count` 个物品的代价：冶炼时间 + 燃料折算。
+        """熔炼 `count` 个物品的代价：只有冶炼时间（燃料另算）。
 
-        燃料按「挖煤」计。煤的密度极高且分布很广，这部分代价很小但并非为零；
-        缺煤数据时退化为只算冶炼时间，并返回一条假设说明。
-
+        燃料不再在这里写死「挖煤」——那是可选消耗品，由动作挂
+        `capability:smelt_fuel`（一次熔炼一份）的 `per_use` 前置，
+        再由 `sources/constructs.py` 的可燃物构造按单位价格竞争。
         返回 (cost, assumptions)。
         """
-        assumptions: list[str] = []
         cost = count * gamedata.SMELT_SECONDS / units.SECONDS_PER_TU
-
-        fuel_needed = count * fuel_items_per_smelt
-        fuel_estimate, fuel_sourced = self.mining(
-            fuel_subject, dimension=dimension, target_items=fuel_needed
+        detail = (
+            f"冶炼 {count:g} 个：{gamedata.SMELT_SECONDS:g}s/个"
+            f"（燃料见 capability:smelt_fuel）"
         )
-        if fuel_estimate is not None and fuel_sourced is not None:
-            cost += fuel_sourced.value
-            detail = (
-                f"冶炼 {count:g} 个：{gamedata.SMELT_SECONDS:g}s/个；"
-                f"燃料 {fuel_needed:.2f} 份（{fuel_sourced.detail}）"
-            )
-        else:
-            assumptions.append(
-                f"缺 {fuel_subject} 的密度统计，燃料代价未计入（漏算部分很小）"
-            )
-            detail = f"冶炼 {count:g} 个：{gamedata.SMELT_SECONDS:g}s/个，燃料未计"
-        return Sourced(cost, "smelt", detail), assumptions
+        return Sourced(cost, "smelt", detail), []

@@ -97,11 +97,32 @@ def test_multi_candidate_slot_picks_the_cheaper_chain(toolchain: ActionBundle) -
 
 
 def test_tool_chain_uses_the_cheapest_recipe(toolchain: ActionBundle) -> None:
-    """铁锭有多条配方（熔炼/爆烤/拆块/拆粒），按成本挑，不按文件顺序。"""
+    """铁锭有多条配方（熔炼/爆烤/拆块/拆粒），按成本挑，不按文件顺序。
+
+    熔炼动作的原料是铁矿石，燃料是单独的可选消耗品 `capability:smelt_fuel`。
+    """
     smelt = next(
         a for a in toolchain.actions if a.action_id == "tool:smelt:minecraft:iron_ingot"
     )
-    assert [req.item for req in smelt.requires] == ["minecraft:iron_ore"]
+    assert [req.item for req in smelt.requires] == [
+        "minecraft:iron_ore",
+        "capability:smelt_fuel",
+    ]
+
+
+def test_tool_craft_actions_include_hand_crafting_time(toolchain: ActionBundle) -> None:
+    """工具链的合成动作也要计合成手工耗时（原先 `tool:craft:*` 的 cost 为 0）。"""
+    stick = next(
+        a for a in toolchain.actions if a.action_id == "tool:craft:minecraft:stick"
+    )
+    pickaxe = next(
+        a
+        for a in toolchain.actions
+        if a.action_id == "tool:craft:minecraft:iron_pickaxe"
+    )
+    assert stick.cost > 0
+    assert pickaxe.cost > 0
+    assert stick.cost < pickaxe.cost  # 2×2 木棍 < 3×3 铁镐
 
 
 def test_cost_estimate_survives_recipe_cycles(ctx: CaseContext) -> None:
