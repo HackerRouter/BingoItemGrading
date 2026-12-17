@@ -635,6 +635,36 @@ def test_dominates_requires_no_higher_overhead() -> None:
     assert not _dominates(better, worse)
 
 
+def test_discrete_action_does_not_dominate_divisible_one() -> None:
+    """离散来源不能剪掉可分割来源：小需求量下后者只付一部分。
+
+    反例：`kill:black_wool:sheep`（13.99/只，离散）曾把
+    `mine:vein:black_wool`（16.68/块，可分割）剪掉，0.5 个羊毛因此按
+    杀 1 只计价。这里用同形状的两条动作钉住规则。
+    """
+    from bingo_grading.plan.supply import _dominates
+
+    kill = _action("kill:sheep", "x", 13.99)
+    mine = _action("mine:vein:x", "x", 16.68)
+    assert not _dominates(kill, mine)
+    assert not _dominates(mine, kill)
+    result = prune([kill, mine])
+    assert sorted(a.action_id for a in result.kept) == ["kill:sheep", "mine:vein:x"]
+    assert result.dropped == ()
+
+
+def test_divisible_action_may_still_dominate_discrete_one() -> None:
+    """可分割来源更便宜时仍可支配离散来源（规则只禁反方向）。"""
+    from bingo_grading.plan.supply import _dominates
+
+    cheap_mine = _action("mine:vein:x", "x", 5.0)
+    dear_kill = _action("kill:sheep", "x", 13.99)
+    assert _dominates(cheap_mine, dear_kill)
+    result = prune([cheap_mine, dear_kill])
+    assert [a.action_id for a in result.kept] == ["mine:vein:x"]
+    assert dict(result.dropped) == {"kill:sheep": "mine:vein:x"}
+
+
 # ---------------------------------------------------------------- 段校验
 
 

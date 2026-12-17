@@ -112,8 +112,8 @@ def _build_and_write(
     built, items, counts = _build_whole_graph(ctx, args, index_path)
     actionset = built.actionset()
     bar = _progress(1, "求解全库图")
-    # **不做 Pareto 剪枝**：剪枝是全局的，而最优是 per-target 的。
-    solved = solve_plan(actionset, items[0], 1.0, prune_dominated=False)
+    # 方案 A：与 `bg plan` 一致使用 Pareto 剪枝。
+    solved = solve_plan(actionset, items[0], 1.0, prune_dominated=True)
     _close(bar)
     return actionsets.write(
         path,
@@ -218,7 +218,7 @@ def _grade_solved(
         graph.actionset,
         items[0],
         args.count,
-        prune_dominated=False,
+        prune_dominated=True,
     )
     _close(bar)
     bar = _progress(len(items), "取整次成本")
@@ -249,7 +249,7 @@ def _grade_one(graph: actionsets.GraphFile, item: str, args: argparse.Namespace)
             segments=0,
         )
     try:
-        solved = solve_plan(subset, item, args.count, prune_dominated=False)
+        solved = solve_plan(subset, item, args.count, prune_dominated=True)
     except (PlanError, SupplyError, TierError, SolveError) as exc:
         return grade_module.row_of(
             item=item,
@@ -314,7 +314,7 @@ def _grade_together(
     demands = {item: args.count for item in items}
     # `curves` 必须是真曲线：`best_bundle` 的前置定价走 `plan/whole.py`，
     # 没有曲线就无从递归（此前这里传 `None`，因为老实现完全不用曲线）。
-    bundled = solve_plan(aset, items[0], args.count, prune_dominated=False)
+    bundled = solve_plan(aset, items[0], args.count, prune_dominated=True)
     bundle = grade_module.best_bundle(aset, bundled.curves, demands)
     if bundle.cost is None:
         print_json({"error": "组合算不出可行路线", "demands": demands})
@@ -385,7 +385,7 @@ def _emit_histogram(rows, actionset, solved, args: argparse.Namespace) -> dict:
     if solved is None:
         # 小批量清单走的是逐件求解，没有全库曲线；这里补一次（直方图本来就要全局）。
         solved = solve_plan(
-            actionset, rows[0].item, args.count, prune_dominated=False
+            actionset, rows[0].item, args.count, prune_dominated=True
         )
     dimensions = histogram_module.classify(actionset)
     per_octave = int(getattr(args, "histogram_per_octave", 4) or 4)
@@ -499,12 +499,7 @@ def _grade_all(ctx: CaseContext, args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     bar = _progress(1, "求解全库图")
-    # **不做 Pareto 剪枝**：剪枝是全局的，而最优是 per-target 的——全库图上
-    # 被支配判掉的来源，对某些具体物品可能正是唯一可用那条。实测
-    # `glowstone_dust` 因此从 42.93 变贵到 45.57（+6%）。
-    # 而且这一层不剪反而更快（3.6s vs 4.4s）：4481 个动作时剪枝自身的
-    # O(n²) 比较已经比省下的迭代更贵。
-    solved = solve_plan(actionset, items[0], args.count, prune_dominated=False)
+    solved = solve_plan(actionset, items[0], args.count, prune_dominated=True)
     _close(bar)
 
     counts = graph.sources

@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import Iterable, Mapping, Sequence
 
-from .actions import Action
+from .actions import Action, is_discrete
 
 # 浮点比较的容差：容量与件数都是「可数个」，差这一点点不该判成超容。
 EPS = 1e-9
@@ -550,19 +550,29 @@ def _requires_within(better: Action, worse: Action) -> bool:
 def _dominates(better: Action, worse: Action) -> bool:
     """`better` 是否支配 `worse`。
 
-    条件五条，缺一不可：
+    条件六条，缺一不可：
 
     1. 每件更便宜（按主产物算，不含前置成本——前置看下一条）；
     2. 容量不更小；
     3. 前置不更多（逐项用量都不更大）；
     4. 一次性成本（`overhead`）不更高；
-    5. 副产物不更少（否则「顺带拿到别的东西」这个好处被丢掉了）。
+    5. 副产物不更少（否则「顺带拿到别的东西」这个好处被丢掉了）；
+    6. 离散动作不能支配可分割动作（`is_discrete`）。
 
     第 4 条不能省：同一个方块的三种采集方式常常是「单价低但到达贵」
     对「单价高但到达便宜」（走洞穴 vs 捡地表河床），两条各有更优的需求区间，
     只比单价会把便宜那条在小需求量下正确的最优剪掉。
+
+    第 6 条也不能省：小需求量下可分割来源可以按比例只付一部分
+    （做 1 个台阶只要 0.5 个羊毛），而离散来源至少付一整次。典型反例：
+    `kill:black_wool:sheep`（13.99/只，离散）会把 `mine:vein:black_wool`
+    （16.68/块，可分割）剪掉，于是 0.5 个羊毛只能按杀 1 只的 13.99 计价，
+    羊毛系地毯 / 坐垫 / 台阶被整体抬高。离散支配可分割仍然允许
+    （离散来源在任何需求量下都不比可分割来源贵的情形是成立的）。
     """
     if better.item != worse.item:
+        return False
+    if is_discrete(better.action_id) and not is_discrete(worse.action_id):
         return False
     if better.unit_cost() > worse.unit_cost() + EPS:
         return False
@@ -602,6 +612,9 @@ def prune(actions: Sequence[Action]) -> Pruned:
     kept: list[Action] = []
     dropped: list[tuple[str, str]] = []
     ordered = sorted(actions, key=lambda action: action.action_id)
+    # 预计算离散标志：内层是 O(n²) 对比较，放在 `_dominates` 里反复解析
+    # `action_id` 前缀会把剪枝拖慢数倍（实测 solve 8s → 32s）。
+    discrete = {action.action_id: is_discrete(action.action_id) for action in ordered}
     for action in ordered:
         if action.race is not None:
             kept.append(action)
@@ -609,6 +622,8 @@ def prune(actions: Sequence[Action]) -> Pruned:
         dominator = None
         for other in ordered:
             if other.action_id == action.action_id:
+                continue
+            if discrete[other.action_id] and not discrete[action.action_id]:
                 continue
             if not _dominates(other, action):
                 continue
