@@ -13,15 +13,19 @@
           + Σ per_use 前置的整次成本(qty × calls)   # 跟着调用次数走
 
 `WholeChoice.children` 在 `want_children=True` 时给出完整决策树，路线图用它按整次口径
-直接画；全库评分只取成本，不建树。
+直接画；全库评分共用搜索结果，去重后只返回根节点。
 """
 
 from __future__ import annotations
 
+import heapq
 import math
+from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
-from .actions import MODE_PER_USE, is_discrete
+from .actions import MODE_PER_USE, Action, ActionSet, Requirement, is_discrete
+from .supply import Curve, Segment
 
 
 @dataclass(frozen=True)
@@ -47,7 +51,7 @@ class WholeChoice:
     # 前置的整次方案（`want_children=True` 时才有内容）。
     children: tuple["WholeChoice", ...] = ()
     source: str = ""
-    # 这棵 choice 是否带 children：缓存命中时用来判断要不要重算树。
+    # 这个节点是否来自完整决策树（含没有前置的叶子）。
     tree: bool = False
     # 不可行的原因：`cycle` = 依赖回到本链路（这条来源不成立），
     # `missing` = 前置缺来源。两者都返回 `cost=None`，图上的「还有 N 条」
@@ -65,6 +69,377 @@ class WholeChoice:
         return self.cost is not None
 
 
+_State = tuple[str, float]
+_EPS = 1e-9
+_MAX_BOUND_UPDATES = 64
+_MEMO_KEY = object()
+
+
+@dataclass(frozen=True, slots=True)
+class _Source:
+    segment: Segment
+    action: Action | None
+    effective: float = 1.0
+    discrete: bool = False
+    overhead: float = 0.0
+    requires: tuple[Requirement, ...] = ()
+
+    def offer(self, state: _State) -> _Offer:
+        item, need = state
+        if self.action is None:
+            # 并行段没有单一动作，保留线性计价与本段的方差。
+            seg = self.segment
+            return _Offer(
+                self, need, seg.fixed_cost + need * seg.unit_cost,
+                need * (seg.unit_cost * seg.cv) ** 2, (),
+            )
+        calls = need / self.effective
+        if self.discrete:
+            calls = float(max(1, math.ceil(calls - _EPS)))
+        cv = self.action.yield_cv if item == self.action.item else 0.0
+        return _Offer(
+            self, calls, self.overhead + self.action.cost * calls,
+            need * (self.action.cost * cv / self.effective) ** 2,
+            tuple(
+                ((req.item, req.qty * calls), False) if req.mode == MODE_PER_USE
+                else ((req.item, req.qty), True)
+                for req in self.requires
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Offer:
+    """一条来源在给定需求下的自付成本及其所有前置。"""
+
+    source: _Source
+    calls: float
+    own: float
+    variance: float
+    inputs: tuple[tuple[_State, bool], ...]
+
+    def tree(
+        self, state: _State, child_of: Callable[[_State], WholeChoice]
+    ) -> WholeChoice:
+        children = tuple(
+            replace(child_of(key), once=once) for key, once in self.inputs
+        )
+        return WholeChoice(
+            item=state[0], need=state[1],
+            cost=self.own + sum(c.cost for c in children),
+            variance=self.variance + sum(c.variance for c in children),
+            action_id=self.source.segment.action_id, label=self.source.segment.label,
+            source=self.source.action.source if self.source.action else "",
+            calls=self.calls, own_cost=self.own, own_variance=self.variance,
+            children=children, tree=True,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Price:
+    cost: float
+    depth: int
+    offer: _Offer
+
+
+class _Search:
+    """一份动作图、一组曲线、一个外部禁用集合下的整次求解器。"""
+
+    def __init__(
+        self, actionset: ActionSet, curves: dict[str, Curve],
+        actions_by_id: dict[str, Action] | None, seen: frozenset[str],
+    ) -> None:
+        self.actionset = actionset
+        self.index = actions_by_id
+        self.curves = curves
+        self.by_id = actions_by_id if actions_by_id is not None else {
+            a.action_id: a for a in actionset.actions
+        }
+        self.seen = seen
+        self.sources: dict[str, tuple[_Source, ...]] = {}
+        self.base: dict[str, float] = {}
+        self.unit: dict[str, float] = {}
+        self.upper: dict[str, tuple[float, float]] = {}
+        self.flat: dict[str, float] = {}
+        self.exact: dict[_State, _Price] = {}
+        self.trees: dict[_State, WholeChoice] = {}
+        self.refined: dict[_State, WholeChoice] = {}
+        self.options: dict[_State, tuple[WholeChoice, ...]] = {}
+
+    def _sources(self, name: str) -> tuple[_Source, ...]:
+        curve = self.curves.get(name)
+        if name in self.seen or not curve:
+            return ()
+        result = []
+        for seg in curve.segments:
+            if seg.members:
+                result.append(_Source(seg, None))
+                continue
+            action = self.by_id.get(seg.action_id)
+            if action is None or (effective := action.effective_yield(name)) <= 0:
+                continue
+            # 去重保留同名 once 的首次付费。先消耗品、后一次性前置，同类按名称，
+            # 使首次付费的位置不受输入文件中 requires 的排列影响。
+            requires = sorted(action.requires, key=lambda r: (r.mode != MODE_PER_USE, r.item))
+            result.append(_Source(
+                seg, action, effective, is_discrete(seg.action_id),
+                sum(amount for _, amount in action.overhead), tuple(requires),
+            ))
+        return tuple(sorted(result, key=lambda src: src.segment.action_id))
+
+    def prepare(self, item: str) -> None:
+        """增量计算可达物品的单价下界、固定下界和一条可行路线的成本上界。
+
+        base 忽略可分割动作的自身时间，离散动作至少一次。unit 忽略固定开销、
+        once 与取整。后者有小于 1 的系数（如 1 根木头出 4 块木板），不能按
+        单价出堆一次就定价。每次降低都重新通知上游，直到每条规则都满足下界。
+
+        upper 保存一棵有限树的线性上界 (固定, 每件)。离散动作的调用次数
+        最多为 1 + 需求 / 产出，多留一次即可。任意可行树都能用于剪枝，
+        这里用一件时上界较小的那棵。另存一份不随用量增长的上界 flat，
+        以处理边际成本为零的来源。没有出口的环始终保留无穷大。
+        """
+        if item in self.sources:
+            return
+        users: dict[str, set[str]] = {}
+        stack = [item]
+        while stack:
+            name = stack.pop()
+            if name in self.sources:
+                continue
+            self.sources[name] = self._sources(name)
+            self.base[name] = self.unit[name] = self.flat[name] = math.inf
+            self.upper[name] = (math.inf, math.inf)
+            users.setdefault(name, set())
+            for src in self.sources[name]:
+                for req in src.requires:
+                    if req.item not in self.sources:
+                        stack.append(req.item)
+                    if req.item not in self.sources or req.item in users:
+                        users.setdefault(req.item, set()).add(name)
+
+        pending = deque(users)
+        queued = set(users)
+        changes = dict.fromkeys(users, 0)
+        while pending:
+            name = pending.popleft()
+            queued.remove(name)
+            base, unit = self.base[name], self.unit[name]
+            high, flat = self.upper[name], self.flat[name]
+            for src in self.sources[name]:
+                if src.action is None:
+                    if src.segment.fixed_cost + src.segment.unit_cost < sum(high):
+                        high = (src.segment.fixed_cost, src.segment.unit_cost)
+                    if src.segment.unit_cost == 0:
+                        flat = min(flat, src.segment.fixed_cost)
+                    base = min(base, src.segment.fixed_cost)
+                    unit = min(unit, src.segment.unit_cost)
+                    continue
+                fixed = src.overhead + (src.action.cost if src.discrete else 0.0)
+                linear = src.action.cost
+                entry, marginal = src.overhead, src.action.cost
+                constant = src.overhead if src.action.cost == 0 else math.inf
+                for req in src.requires:
+                    fixed += self.base[req.item]
+                    fee, rate = self.upper[req.item]
+                    entry += fee
+                    if req.mode == MODE_PER_USE:
+                        constant += self.flat[req.item]
+                        marginal += rate * req.qty
+                        linear += self.unit[req.item] * req.qty
+                    else:
+                        constant += min(self.flat[req.item], fee + rate * req.qty)
+                        entry += rate * req.qty
+                if src.discrete:
+                    entry += marginal
+                    # 调用次数采用 ceil(calls - ε)，线性下界也留出同一容差。
+                    linear *= 1 - _EPS
+                rate = marginal / src.effective
+                if entry + rate < sum(high) and (
+                    not math.isfinite(sum(high)) or changes[name] < _MAX_BOUND_UPDATES
+                ):
+                    high = (entry, rate)
+                flat = min(flat, constant)
+                base = min(base, fixed)
+                unit = min(unit, linear / src.effective)
+            if (base, unit, high, flat) == (
+                self.base[name], self.unit[name], self.upper[name], self.flat[name]
+            ):
+                continue
+            # 折算比例小于 1 的环可能只渐近收敛。限制的是界的优化次数，
+            # 保留已有可行上界、把单价下界降为零依然安全，不截断决策树。
+            changes[name] += 1
+            if changes[name] >= _MAX_BOUND_UPDATES:
+                unit = 0.0
+            self.base[name], self.unit[name] = base, unit
+            self.upper[name], self.flat[name] = high, flat
+            for parent in users[name]:
+                if parent not in queued:
+                    pending.append(parent)
+                    queued.add(parent)
+
+    def low(self, key: _State) -> float:
+        hit = self.exact.get(key)
+        if hit is not None:
+            return hit.cost
+        name, need = key
+        return max(self.base[name], self.unit[name] * need)
+
+    def price(self, root: _State) -> _Price | None:
+        """求不去重时最便宜的有限树。只缓存已证实的价格，与调用者路径无关。"""
+        if root in self.exact:
+            return self.exact[root]
+        if not math.isfinite(self.base[root[0]]):
+            return None
+        self._expand(root)
+        return self.exact[root]
+
+    def _expand(self, root: _State) -> None:
+        """先按剩余预算展开，再自底向上定价（Knuth 最短推导）。
+
+        子节点预算 = 父预算 − 动作自付 − 其余前置下界，沿边不增。最大堆
+        第一次取出即得到最宽预算。再用该物品的可行上界收紧预算，仍然
+        覆盖最便宜的树。所有前置已定价且总价在预算内，才允许候选入队。
+        前置价格不高于父节点，同价时前置更浅，故首次出队即可安全缓存。
+        """
+        caps: dict[_State, float] = {}
+        rules: list[tuple[_State, _Offer]] = []
+        users: dict[_State, list[int]] = {}
+        missing: list[int] = []
+        ready: list[tuple[float, int, str, int]] = []
+
+        def enqueue(index: int) -> None:
+            state, offer = rules[index]
+            depth = 0
+            cost = offer.own + sum(self.exact[k].cost for k, _ in offer.inputs)
+            for key, _ in offer.inputs:
+                child = self.exact[key]
+                depth = max(depth, child.depth + 1)
+            if cost <= caps[state]:
+                # 子树深度优先于同价动作名，零成本环不可能抢在出口之前定价。
+                heapq.heappush(ready, (cost, depth, offer.source.segment.action_id, index))
+
+        stack = [(-math.inf, root)]
+        while stack:
+            negative, state = heapq.heappop(stack)
+            if state in caps:
+                continue
+            fixed, rate = self.upper[state[0]]
+            upper = min(fixed + rate * state[1], self.flat[state[0]])
+            cap = caps[state] = min(-negative, upper * (1 + _EPS) + _EPS)
+            # 叶子不需要任何前置，等价时深度最小。特别地，免费叶子让
+            # 同价的放大环（如 A → 2B → 4A）无需展开更多件数。
+            offers = [src.offer(state) for src in self.sources[state[0]]]
+            leaf = min((o.own for o in offers if not o.inputs), default=math.inf)
+            for offer in offers:
+                bounds = [self.low(k) for k, _ in offer.inputs]
+                total = offer.own + sum(bounds)
+                if total > cap or (offer.inputs and total >= leaf):
+                    continue
+                index = len(rules)
+                rules.append((state, offer))
+                missing.append(0)
+                for (key, _), bound in zip(offer.inputs, bounds):
+                    if key in self.exact:
+                        continue
+                    users.setdefault(key, []).append(index)
+                    missing[index] += 1
+                    if key not in caps:
+                        child_cap = min(cap, cap - total + bound + _EPS * (1 + cap))
+                        heapq.heappush(stack, (-child_cap, key))
+                if not missing[index]:
+                    enqueue(index)
+
+        while ready:
+            cost, depth, _, index = heapq.heappop(ready)
+            state, offer = rules[index]
+            if state in self.exact:
+                continue
+            self.exact[state] = _Price(cost, depth, offer)
+            if state == root:
+                return
+            for user in users.get(state, ()):
+                missing[user] -= 1
+                if not missing[user] and rules[user][0] not in self.exact:
+                    enqueue(user)
+
+    def raw(self, state: _State) -> WholeChoice:
+        if state not in self.trees:
+            self.trees[state] = self.exact[state].offer.tree(state, self.raw)
+        return self.trees[state]
+
+    def alternatives(self, state: _State) -> tuple[WholeChoice, ...]:
+        """逐个替换顶层来源，配上各自的原始最优前置。"""
+        if state not in self.options:
+            choices = []
+            for src in self.sources[state[0]]:
+                if src is self.exact[state].offer.source:
+                    continue
+                offer = src.offer(state)
+                if any(self.price(key) is None for key, _ in offer.inputs):
+                    continue
+                tree = offer.tree(state, self.raw)
+                if not any(_contains(child, state) for child in tree.children):
+                    choices.append(tree)
+            self.options[state] = tuple(choices)
+        return self.options[state]
+
+    def candidates(self, state: _State, refine: bool) -> Iterator[WholeChoice]:
+        """保持原始定价与共享优惠分离，所有候选都保留未扣费的完整子树。"""
+        yield self.raw(state)
+        yield from self.alternatives(state)
+        offer = self.exact[state].offer
+        if not refine or not offer.inputs:
+            return
+
+        # 只沿已确定的原始树递归，备选来源互相依赖也不会无限递归。
+        yield offer.tree(state, self.choose)
+        materials = [k for k, once in offer.inputs if not once]
+        if len(materials) > 1:
+            # 例如重生锚的哭泣黑曜石和萤石可以共用下界入口。单独选最便宜的
+            # 来源会错过共享，因此再试逐个替换一条分支，不枚举笛卡尔积。
+            for key in materials:
+                for alt in self.alternatives(key):
+                    yield offer.tree(state, lambda k: alt if k == key else self.raw(k))
+
+    def choose(
+        self, state: _State, exclude: frozenset[str] = frozenset(), *, refine: bool = True,
+    ) -> WholeChoice:
+        """先求可相加的原始价，再按子树内 once 去重后的总价比较局部备选。"""
+        if refine and not exclude and state in self.refined:
+            return self.refined[state]
+        item, need = state
+        if item in self.seen:
+            return WholeChoice(item, need, None, blocked="cycle")
+        self.prepare(item)
+        if self.price(state) is None:
+            return WholeChoice(item, need, None, blocked="missing")
+        if not refine and not exclude:
+            return self.raw(state)
+
+        best = None
+        best_cost = math.inf
+        for candidate in self.candidates(state, refine):
+            if candidate.action_id in exclude:
+                continue
+            cost = dedupe_once_costs(candidate).cost if refine else candidate.cost
+            if cost < best_cost and not any(
+                _contains(c, state) for c in candidate.children
+            ):
+                best, best_cost = candidate, cost
+        if best is None:
+            return WholeChoice(item, need, None, blocked="missing")
+        if not exclude and refine:
+            self.refined[state] = best
+        return best
+
+
+def _contains(tree: WholeChoice, state: _State) -> bool:
+    return (tree.item, tree.need) == state or any(
+        _contains(child, state) for child in tree.children
+    )
+
+
 def _solve_choice(
     actionset,
     curves,
@@ -76,166 +451,33 @@ def _solve_choice(
     actions_by_id: dict | None = None,
     want_children: bool = False,
     exclude: frozenset[str] = frozenset(),
+    refine: bool = False,
 ) -> WholeChoice:
-    """求最便宜的整次方案，**不做跨分支的 `once` 去重**（去重见 `dedupe_once_costs`）。
+    """先按 (物品, 实际需求) 解有限决策树，不把路径上的临时禁用写进共享缓存。
 
-    不把「已付过的前置」放进递归状态：那样缓存键得跟着变，深树上会退化成
-    指数级枚举（实测 elytra 从 0.4 秒涨到 250 秒）。均摊口径也是这个分工——
-    先按边际最优解出一条路线，再对整棵树的 `once` 池去重（`dedupe_once`）。
-
-    ## 结果依赖求值顺序（已知偏差）
-
-    `memo` 的键是 `(物品, 件数)`，**不含 `seen`**。而 `seen` 会影响结果：一条
-    分支因为「回到当前链路已走过的物品」被判死（返回 `None`）而跳过时，剩下的
-    候选会给出一个**有限但不是最优**的值；这个值进了缓存，别的链路再来问同一件
-    物品就会命中它。
-
-    实测（`chainmail_boots` 的 `capability:villager:armorer/2`，need=1）：
-    先问这个能力得 **128.68**（走 `armorer/1/emerald_iron_boots`），
-    先问 `chainmail_boots` 则缓存成 **254.03**（走 `smith/1/coal_emerald`）。
-
-    ### 为什么接受它
-
-    试过三种修法，都不成立：
-
-    | 修法 | 结果 |
-    |---|---|
-    | `seen` 进缓存键 | 全量测试 52 秒 → **1291 秒**（24 倍）。物品图里到处都是 `cobblestone ↔ stone`、`iron_block ↔ iron_ingot`，几乎每棵子树都碰环，等于没有缓存 |
-    | 撞环时改用曲线价 | **仍然串味**：曲线是均摊口径，与整次口径普遍差 2–4 倍（`emerald` 10.63 vs 45.27、`nether_access` 111.29 vs 195.01），「撞不撞环」还是取决于 `seen` |
-    | 同 SCC 的前置一律用曲线价切断环 | 子图里有一个 **161 成员**的 SCC（52 个 `capability:` + 109 个物品，末地/下界/交易的循环经济），这些物品的整次口径会全部退化成均摊价，整次口径就没意义了 |
-
-    ### 实际影响范围
-
-    **不会跨物品传播**：全仓所有调用点都是 `memo={}` 或默认 `None`（`grade_table`
-    每件新建、`whole_choices` 每条路线新建、`route_graph_ra.adapter` 每次新建），
-    没有任何地方把一件物品的 memo 交给另一件。所以偏差只发生在**单次递归内部**，
-    而且**确定性可复现**——同样的输入和代码，结果固定。
-
-    `grade_table._rows_from_curves` 为什么逐件新建 memo，也是这条原因（那里记的
-    例子是 `waxed_copper_door` 单件 9.79、共享 memo 后 301.35）。
+    seen 是调用方显式禁用的物品，各有独立的价格表。exclude 只过滤根来源。
+    需求参与整次取整，不能先把它舍入到六位（例如 1.0000001 与 1）。
+    同一物品的不同需求是不同状态。只有全部前置都已定价的来源才能胜出，
+    因此没有出口的循环依赖不会给自己定价。
     """
     if memo is None:
         memo = {}
-    key = (item, round(demand, 6))
-    cached = memo.get(key)
-    if cached is not None and (not want_children or cached.tree):
-        return cached
-    if item in seen:
-        # 回到当前链路已经走过的物品：这条分支是环，无法给出有限成本。
-        return WholeChoice(item=item, need=demand, cost=None, blocked="cycle")
-    best_cost: float | None = None
-    best_var = 0.0
-    best_action = ""
-    best_label = ""
-    best_source = ""
-    best_calls = 0.0
-    best_own = 0.0
-    best_own_var = 0.0
-    best_children: tuple[WholeChoice, ...] = ()
-    best_tree = False
-    curve = curves.get(item)
-    by_id = (
-        actions_by_id
-        if actions_by_id is not None
-        else {action.action_id: action for action in actionset.actions}
-    )
-    for segment in curve.segments if curve else ():
-        if segment.action_id in exclude:
-            continue
-        if segment.members:
-            # 并行合成的段：产出无法归到单个动作上，退回线性计价。
-            total = segment.fixed_cost + segment.unit_cost * demand
-            spread = demand * (segment.unit_cost * segment.cv) ** 2
-            if best_cost is None or total < best_cost:
-                best_cost, best_var = total, spread
-                best_action, best_label = segment.action_id, segment.label
-                best_source = ""
-                best_calls = demand
-                best_own = total
-                best_children = ()
-            continue
-        action = by_id.get(segment.action_id)
-        if action is None:
-            continue
-        effective = action.effective_yield(item)
-        if effective <= 0:
-            continue
-        if is_discrete(segment.action_id):
-            # 不可分割：至少跑一趟，余数补齐到整次。
-            # 口径定义见 `plan/actions.py::ACTION_KINDS`（`discrete` 属性 + 理由）。
-            calls = (
-                1.0
-                if demand <= effective
-                else float(math.ceil(demand / effective - 1e-9))
-            )
-        else:
-            calls = demand / effective
-        own = sum(amount for _, amount in action.overhead) + action.cost * calls
-        total = own
-        # 方差按**每件成本**换算：`cv` 描述的是「每件成本的相对波动」，
-        # 已经含了 `1/μ` 的折减（`cv = (s/μ)·√μ`），不能再乘一次调用次数。
-        cv = action.yield_cv if item == action.item else 0.0
-        own_spread = demand * (action.cost * cv / effective) ** 2
-        spread = own_spread
-        children: list[WholeChoice] = []
-        for requirement in action.requires:
-            once = requirement.mode != MODE_PER_USE
-            need = requirement.qty if once else requirement.qty * calls
-            sub = _solve_choice(
-                actionset,
-                curves,
-                requirement.item,
-                need,
-                seen=seen | {item},
-                memo=memo,
-                actions_by_id=by_id,
-                want_children=want_children,
-            )
-            if sub.cost is None:
-                total = None
-                break
-            total += sub.cost
-            # 前置的波动也会传下来（独立随机变量，方差可加）。
-            spread += sub.variance
-            if want_children:
-                # 记下这条前置的付费模式：去重只对 `once` 生效。
-                children.append(replace(sub, once=once))
-        if total is None:
-            continue
-        if best_cost is None or total < best_cost:
-            best_cost, best_var = total, spread
-            best_action, best_label = segment.action_id, segment.label
-            best_source = action.source
-            best_calls = calls
-            best_own = own
-            best_own_var = own_spread
-            best_children = tuple(children) if want_children else ()
-            best_tree = want_children
-    if best_cost is None:
-        # **不能缓存 None**：它往往是「递归撞上 `seen` 里的物品、这条分支被判成环」
-        # 的产物，只对当前这条链路成立。缓存后别的调用会命中它，把本来走得通的
-        # 路线误判为不可行——实测凋灵之星的整次成本就是这么变成 `None` 的。
-        return WholeChoice(item=item, need=demand, cost=None, blocked="missing")
-    choice = WholeChoice(
-        item=item,
-        need=demand,
-        cost=best_cost,
-        action_id=best_action,
-        label=best_label,
-        variance=best_var,
-        calls=best_calls,
-        own_cost=best_own,
-        own_variance=best_own_var,
-        children=best_children,
-        source=best_source,
-        tree=best_tree,
-    )
-    memo[key] = choice
-    return choice
+    banned = frozenset(seen)
+    key = (_MEMO_KEY, banned)
+    search = memo.get(key)
+    if (
+        search is None
+        or search.actionset is not actionset
+        or search.curves is not curves
+        or search.index is not actions_by_id
+    ):
+        search = memo[key] = _Search(actionset, curves, actions_by_id, banned)
+    node = search.choose((item, demand), exclude, refine=refine)
+    return node if want_children else replace(node, children=(), tree=False)
 
 
 def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
-    """整棵树里同名的一次性前置只收一次（与 `requires.dedupe_once` 同一条规则）。
+    """整棵树里同名的一次性前置只收一次。
 
     均摊口径把整条路线的固定成本收进 `once_pool` 再按名字去重；整次口径的递归
     天然做不到——`capability:nether_access` 既是 `portal:full_frame` 的前置、
@@ -245,8 +487,8 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
     ——第一次出现的 `once` 保留原价，之后同名的置为 0 并标 `already_paid`，
     最后自底向上重算 `cost` / `variance`，保证「本动作 + Σ前置 = 总代价」仍然成立。
 
-    与均摊口径同样的局限：读路线时并不知道「共享能省钱」，所以选出的路线
-    未必是共享收益最大那条。这是可接受的近似（只会高估，不会低估）。
+    这里保留整次口径的首次付费规则。同名 once 需求量不同时，后出现的
+    需求不会追补差额。共享收益的局部比较由 _Search.choose 负责。
     """
     if not root.tree or root.cost is None:
         return root
@@ -269,7 +511,7 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
         if node.once:
             paid.add(node.item)
         children = tuple(visit(child) for child in node.children)
-        if not children or children == node.children:
+        if not children or all(a is b for a, b in zip(children, node.children)):
             return node
         cost = node.own_cost + sum(child.cost or 0.0 for child in children)
         spread = node.own_variance + sum(child.variance for child in children)
@@ -292,31 +534,16 @@ def whole_choice(
 ) -> WholeChoice:
     """按整次调用口径求「凑够 `demand` 件」最便宜的方案（含 `once` 去重）。
 
-    `curves` 是全部物品的供给曲线（`solved.curves`）。`seen` 防环：递归回到
-    当前链路已经出现过的物品时，该分支判为不可行。
-
-    `memo` 可以跨调用共享（全库评分用），键是 `(物品, 件数)`——
-    **`once` 去重发生在缓存之外**（`dedupe_once_costs`），否则键得带上
-    「已付过哪些」、深树上会退化成指数级枚举。
-
-    去重要求手里有整棵树，所以**无论 `want_children` 都要先把树解出来**：
-    只报一个数、不去重的版本会和 `bg plan` 给出两个答案（`elytra` 实测
-    1762.91 vs 1530.61）。不需要树时最后把 `children` 摘掉，不影响成本。
+    `seen` 禁用整棵树中的物品，`exclude` 仅禁用根来源。同一动作图与曲线可
+    共用 `memo`。先求可相加的整次成本，再局部比较共享前置的路线，最后对
+    整树去重。无论是否要 children 都使用同一棵树，保证 grade 和 plan 一致。
     """
-    root = dedupe_once_costs(
-        _solve_choice(
-            actionset,
-            curves,
-            item,
-            demand,
-            seen=seen,
-            memo=memo,
-            actions_by_id=actions_by_id,
-            want_children=True,
-            exclude=exclude,
-        )
+    raw = _solve_choice(
+        actionset, curves, item, demand, seen=seen, memo=memo,
+        actions_by_id=actions_by_id, want_children=True, exclude=exclude, refine=True,
     )
-    return root if want_children else replace(root, children=())
+    root = dedupe_once_costs(raw)
+    return root if want_children else replace(root, children=(), tree=False)
 
 
 def whole_choices(
@@ -330,9 +557,10 @@ def whole_choices(
     """按整次口径列前 `limit` 条路线：每次排除上一条的顶层动作。
 
     与 `rank_paths` 的语义一致——第 k 条只替换**本物品**的来源，前置各取自己的整次最优。
-    每条都用独立的 `memo`：`exclude` 会让同一物品的最优解变化，共享缓存会串味。
+    仅在选根时排除已返回的动作，前置可安全复用。
     """
     by_id = {action.action_id: action for action in actionset.actions}
+    memo = {}
     seen_actions: set[str] = set()
     out: list[WholeChoice] = []
     while len(out) < max(1, limit):
@@ -341,7 +569,7 @@ def whole_choices(
             curves,
             item,
             demand,
-            memo={},
+            memo=memo,
             actions_by_id=by_id,
             want_children=True,
             exclude=frozenset(seen_actions),

@@ -176,6 +176,10 @@ def test_atomic_routes_are_rounded_up(ctx: CaseContext) -> None:
     per_trip = aset.get(choice.action_id).effective_yield("minecraft:elytra")
     assert choice.calls == math.ceil(1.0 / per_trip - 1e-9)
     assert choice.calls > 1.0, "产出不足一件时必须多于一趟"
+    action = aset.get(choice.action_id)
+    assert choice.own_cost == pytest.approx(
+        action.cost * choice.calls + sum(amount for _, amount in action.overhead)
+    )
     # **不能**断言「整次 ≥ 均摊」：整次会把同一条路线里重复的 `once` 前置
     # （`capability:the_end_access` 这类）只收一次，均摊口径的宽松递归会收两遍，
     # 所以整次可能略便宜（实测 elytra 1439 vs 1479）。只要求不出现数量级偏差。

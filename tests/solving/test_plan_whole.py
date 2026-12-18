@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
+from bingo_grading import grade
 from bingo_grading.plan import (
     MODE_ONCE,
     MODE_PER_USE,
     Action,
     ActionSet,
+    Curve,
     Requirement,
+    Segment,
     solve,
 )
-from bingo_grading.plan.whole import whole_choice, whole_choices
+from bingo_grading.plan.whole import _solve_choice, whole_choice, whole_choices
+from bingo_grading.sources import actionsets
 
 
 def _solved(actions, target: str = "minecraft:t", count: float = 1.0):
@@ -142,3 +148,314 @@ def test_whole_choices_lists_routes_by_excluding_previous_top() -> None:
     choices = whole_choices(actionset, solved.curves, "minecraft:t", 1.0, limit=3)
     assert [item.action_id for item in choices] == ["make", "loot:a", "loot:b"]
     assert [item.cost for item in choices] == pytest.approx([1.0, 10.0, 30.0])
+
+
+def _memo_trap(*, reverse_requires: bool = False, reverse_actions: bool = False):
+    """「先求 A 会缓存受限值、后求 B 需要无约束值」的最小图。
+
+    `t` 要 1 个 `e`（per_use）和能力 `c`（once）。`e` 有两条来源：直接打 50，
+    或者用 `c` 换（`c` 本身贵时不划算）。`c` 有两条来源：用 2 个 `e` 训练
+    （1 + 2×50 = 101），或者慢慢磨 400。
+
+    旧实现先解 `e`，在 `seen={t, e}` 下进入 `c`：训练路线回到 `e` 被剪掉，
+    `c` 被缓存成 400；随后 `t` 自己要 `c` 时命中缓存，得到 1 + 50 + 400 = 451。
+    正确答案是 1 + 50 + 101 = 152。
+    """
+    requires = (
+        Requirement("minecraft:e", 1.0, MODE_PER_USE),
+        Requirement("capability:c", 1.0, MODE_ONCE),
+    )
+    actions = [
+        Action(
+            "make",
+            "minecraft:t",
+            1.0,
+            {"minecraft:t": 1.0},
+            requires=tuple(reversed(requires)) if reverse_requires else requires,
+        ),
+        Action("loot:e", "minecraft:e", 50.0, {"minecraft:e": 1.0}),
+        Action(
+            "trade_e",
+            "minecraft:e",
+            0.0,
+            {"minecraft:e": 1.0},
+            requires=(Requirement("capability:c", 1.0, MODE_ONCE),),
+        ),
+        Action(
+            "train_c",
+            "capability:c",
+            1.0,
+            {"capability:c": 1.0},
+            requires=(Requirement("minecraft:e", 2.0, MODE_PER_USE),),
+        ),
+        Action("grind_c", "capability:c", 400.0, {"capability:c": 1.0}),
+    ]
+    if reverse_actions:
+        actions.reverse()
+    return _solved(actions)
+
+
+@pytest.mark.parametrize("reverse_requires", [False, True])
+@pytest.mark.parametrize("reverse_actions", [False, True])
+def test_result_does_not_depend_on_evaluation_order(
+    reverse_requires: bool, reverse_actions: bool
+) -> None:
+    """调换前置顺序和动作排列，整次成本不变。"""
+    actionset, solved = _memo_trap(
+        reverse_requires=reverse_requires, reverse_actions=reverse_actions
+    )
+    choice = whole_choice(actionset, solved.curves, "minecraft:t", 1.0, want_children=True)
+    assert choice.cost == pytest.approx(152.0)
+    by_item = {child.item: child for child in choice.children}
+    assert by_item["capability:c"].action_id == "train_c"
+    assert by_item["minecraft:e"].action_id == "loot:e"
+
+
+def test_shared_memo_is_order_independent() -> None:
+    """同一份 `memo` 先问谁后问谁，答案都和各自单独求一样。"""
+    actionset, solved = _memo_trap()
+    items = [("minecraft:e", 1.0), ("capability:c", 1.0), ("minecraft:t", 1.0)]
+    fresh = {
+        name: whole_choice(actionset, solved.curves, name, need).cost
+        for name, need in items
+    }
+    for order in (items, list(reversed(items))):
+        memo: dict = {}
+        shared = {
+            name: whole_choice(actionset, solved.curves, name, need, memo=memo).cost
+            for name, need in order
+        }
+        assert shared == pytest.approx(fresh)
+    assert fresh["capability:c"] == pytest.approx(101.0)
+
+
+def test_seen_bans_items_everywhere_and_exclude_only_the_top() -> None:
+    """`seen` 是禁用物品集合（整棵树）；`exclude` 只排除根的顶层来源。"""
+    actionset, solved = _memo_trap()
+    banned = whole_choice(
+        actionset,
+        solved.curves,
+        "capability:c",
+        1.0,
+        seen=frozenset({"minecraft:e"}),
+    )
+    assert banned.action_id == "grind_c"
+    assert banned.cost == pytest.approx(400.0)
+    cyclic = whole_choice(
+        actionset, solved.curves, "minecraft:e", 1.0, seen=frozenset({"minecraft:e"})
+    )
+    assert cyclic.cost is None and cyclic.blocked == "cycle"
+    other = whole_choice(
+        actionset, solved.curves, "minecraft:e", 1.0, exclude=frozenset({"loot:e"})
+    )
+    # 只能用 `c` 换：`c` 内部仍可用 `loot:e`（exclude 不往下传）。
+    assert other.action_id == "trade_e"
+    assert other.cost == pytest.approx(101.0)
+
+
+def test_unreachable_item_is_reported_missing() -> None:
+    """只能靠自己（换个件数）才能得到的物品没有有限决策树，必须返回不可达而不是死循环。"""
+    actionset, solved = _solved(
+        (
+            Action(
+                "make",
+                "minecraft:t",
+                1.0,
+                {"minecraft:t": 1.0},
+                requires=(Requirement("minecraft:p", 1.0, MODE_PER_USE),),
+            ),
+            Action(
+                "craft:p",
+                "minecraft:p",
+                1.0,
+                {"minecraft:p": 1.0},
+                requires=(Requirement("minecraft:q", 2.0, MODE_PER_USE),),
+            ),
+            Action(
+                "craft:q",
+                "minecraft:q",
+                1.0,
+                {"minecraft:q": 1.0},
+                requires=(Requirement("minecraft:p", 2.0, MODE_PER_USE),),
+            ),
+        )
+    )
+    choice = whole_choice(actionset, solved.curves, "minecraft:t", 1.0)
+    assert choice.cost is None
+    assert choice.blocked == "missing"
+
+
+def test_shared_memo_separates_seen_exclude_and_graph() -> None:
+    aset, solved = _memo_trap()
+    by_id = {action.action_id: action for action in aset.actions}
+    memo = {}
+
+    def price(**kwargs):
+        return whole_choice(
+            aset, solved.curves, "capability:c", 1, memo=memo, actions_by_id=by_id,
+            **kwargs,
+        )
+
+    assert price(seen={"minecraft:e"}).cost == 400
+    assert price().cost == 101
+    assert price(exclude={"train_c"}).cost == 400
+    assert price(seen={"minecraft:e"}, exclude={"grind_c"}).cost is None
+    assert price(seen={"capability:c"}).blocked == "cycle"
+    assert price(want_children=True).children[0].need == 2
+
+    other, result = _solved(
+        [Action("alternative", "capability:c", 7, {"capability:c": 1})],
+        target="capability:c",
+    )
+    assert whole_choice(other, result.curves, "capability:c", 1, memo=memo).cost == 7
+
+
+def test_batch_output_can_make_an_expensive_input_cheaper() -> None:
+    """B 先找到 9 TU 的来源，随后用 100 TU 的 C 一次产出 100 个，每件只要 1 TU。"""
+    aset, result = _solved([
+        Action("buy", "minecraft:t", 6, {"minecraft:t": 1}),
+        Action("via_b", "minecraft:t", 0, {"minecraft:t": 1},
+               requires=(Requirement("b", 1, MODE_PER_USE),)),
+        Action("direct", "b", 9, {"b": 1}),
+        Action("bulk", "b", 0, {"b": 100},
+               requires=(Requirement("c", 1, MODE_PER_USE),)),
+        Action("input", "c", 100, {"c": 1}),
+    ])
+    c = _solve_choice(aset, result.curves, "minecraft:t", 1, want_children=True)
+    assert c.cost == pytest.approx(1)
+    assert c.children[0].action_id == "bulk"
+
+
+def test_demand_is_not_rounded_before_discrete_calls() -> None:
+    aset, result = _solved([Action("loot:t", "minecraft:t", 10, {"minecraft:t": 1})])
+    memo = {}
+    for demand, calls in ((1, 1), (1.0000001, 2), (1, 1)):
+        c = whole_choice(aset, result.curves, "minecraft:t", demand, memo=memo)
+        assert (c.need, c.calls, c.cost) == (demand, calls, calls * 10)
+
+
+def test_zero_cost_cycle_keeps_a_finite_exit() -> None:
+    """同价时不能把回到自己的候选当成可独立展开的最优前置。"""
+    actions = (
+        Action("a_loop", "t", 0, {"t": 1}, requires=(Requirement("b", 1, MODE_PER_USE),)),
+        Action("b_loop", "b", 0, {"b": 1}, requires=(Requirement("t", 1, MODE_PER_USE),)),
+        Action("z_exit", "t", 5, {"t": 1}),
+    )
+    # 手工给出完整曲线，避免上游求解器先一步剪掉环。
+    aset = ActionSet("cycle", actions)
+    curves = {
+        name: Curve.of(Segment(a.action_id, 5, 10) for a in actions if a.item == name)
+        for name in ("t", "b")
+    }
+    for order in (("b", "t"), ("t", "b")):
+        memo = {}
+        trees = {
+            name: whole_choice(aset, curves, name, 1, memo=memo, want_children=True)
+            for name in order
+        }
+        assert trees["t"].action_id == "z_exit"
+        assert trees["b"].children[0].action_id == "z_exit"
+        assert trees["b"].cost == 5
+
+
+def test_parallel_segment_preserves_cost_and_variance() -> None:
+    seg = Segment(
+        "parallel", 4, 10, fixed=(("setup", 3),), cv=0.5,
+        members=(("a", 8), ("b", 8)),
+    )
+    c = whole_choice(ActionSet("race", ()), {"t": Curve.of([seg])}, "t", 2)
+    assert c.cost == c.own_cost == 11
+    assert c.variance == c.own_variance == 8
+    assert c.calls == 2
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_shared_site_can_beat_direct_route_after_dedupe(reverse: bool) -> None:
+    """两条支路都用一次站点，去重后比直接购买便宜，方差也只收一次。"""
+    needs = (Requirement("a", 1, MODE_PER_USE), Requirement("b", 1, MODE_PER_USE))
+    aset, result = _solved([
+        Action("buy", "minecraft:t", 15, {"minecraft:t": 1}),
+        Action("make", "minecraft:t", 1, {"minecraft:t": 1},
+               requires=needs[::-1] if reverse else needs),
+        Action("get_a", "a", 1, {"a": 1}, requires=(Requirement("site", 1),)),
+        Action("get_b", "b", 1, {"b": 1}, requires=(Requirement("site", 2),)),
+        Action("travel:site", "site", 10, {"site": 1}, yield_cv=0.2),
+    ])
+    c = whole_choice(aset, result.curves, "minecraft:t", 1, want_children=True)
+    assert c.action_id == "make"
+    assert c.cost == 13
+    assert c.variance == pytest.approx(4)
+    assert sum(branch.children[0].already_paid for branch in c.children) == 1
+    bundle = grade.best_bundle(aset, result.curves, {"minecraft:t": 1})
+    assert bundle.cost == c.cost
+    assert bundle.steps[0].action_id == c.action_id
+
+
+def test_two_materials_can_share_a_trip() -> None:
+    """A 单买便宜，B 必须跑一趟站点。顺路带回 A 比两件分别取最优更省。"""
+    site = Requirement("site", 1, MODE_ONCE)
+    aset, result = _solved([
+        Action("make", "minecraft:t", 1, {"minecraft:t": 1}, requires=(
+            Requirement("a", 1, MODE_PER_USE), Requirement("b", 1, MODE_PER_USE),
+        )),
+        Action("buy_a", "a", 8, {"a": 1}),
+        Action("take_a", "a", 3, {"a": 1}, requires=(site,)),
+        Action("take_b", "b", 2, {"b": 1}, requires=(site,)),
+        Action("travel:site", "site", 10, {"site": 1}),
+    ])
+    memo = {}
+    alone = whole_choice(aset, result.curves, "a", 1, memo=memo)
+    both = whole_choice(aset, result.curves, "minecraft:t", 1, want_children=True, memo=memo)
+    assert alone.cost == 8
+    assert both.cost == 16
+    assert both.children[0].action_id == "take_a"
+    assert whole_choice(aset, result.curves, "a", 1, memo=memo) == alone
+
+
+@pytest.mark.skipif(
+    not actionsets.default_path("26.3").exists(),
+    reason="需要先跑 `bg index actions` 生成落盘动作图",
+)
+def test_whole_order_on_real_graph() -> None:
+    """逐件求解和共用缓存应得到同一棵树，反转候选和前置顺序也一样。"""
+    graph = actionsets.read(actionsets.default_path("26.3"))
+    aset = graph.actionset
+    items = (
+        "minecraft:chainmail_boots",
+        "minecraft:birch_hanging_sign",
+        "minecraft:black_shulker_box",
+        "minecraft:respawn_anchor",
+        "minecraft:bamboo_shelf",
+    )
+    curves = solve(aset, items[0], 1.0, prune_dominated=True).curves
+    fresh = {}
+    for item in items:
+        tree = whole_choice(aset, curves, item, 1.0, want_children=True)
+        assert tree.feasible, item
+        # 从各步自付成本核对总价，共用的前置只付一次。
+        pending = [tree]
+        total = 0.0
+        while pending:
+            step = pending.pop()
+            total += step.own_cost
+            pending.extend(step.children)
+        assert tree.cost == pytest.approx(total), item
+        fresh[item] = tree
+
+    reversed_curves = {
+        name: replace(curve, segments=curve.segments[::-1]) for name, curve in curves.items()
+    }
+    backwards = ActionSet(
+        aset.label, tuple(replace(a, requires=a.requires[::-1]) for a in aset.actions[::-1])
+    )
+    for actions, lookup in ((aset, curves), (backwards, reversed_curves)):
+        by_id = {a.action_id: a for a in actions.actions}
+        memo = {}
+        for item in reversed(items):
+            tree = whole_choice(
+                actions, lookup, item, 1, actions_by_id=by_id, memo=memo, want_children=True,
+            )
+            assert tree == fresh[item]
+            bare = whole_choice(actions, lookup, item, 1, actions_by_id=by_id, memo=memo)
+            assert bare.cost == tree.cost and bare.variance == tree.variance
+            assert not bare.children

@@ -190,7 +190,7 @@ def _solve_bundle(
     seen: frozenset[str],
     memo: dict,
 ) -> WholeChoice:
-    """枚举「这一趟由谁负责」的整次口径递归（不去重，见 `best_bundle`）。
+    """枚举「这一趟由谁负责」的整次口径递归，按去重后的费用比较。
 
     返回的节点用 `plan/whole.py` 的 `WholeChoice`：`own_cost` 是本步自身
     （`overhead + cost × calls`），`children` 是这一前置 + 剩下的目标。
@@ -210,6 +210,7 @@ def _solve_bundle(
         return WholeChoice(item="<空>", need=1.0, cost=0.0, own_cost=0.0, tree=True)
 
     best: WholeChoice | None = None
+    best_cost = math.inf
     for action in actionset.actions:
         covered: list[str] = []
         calls = 0.0
@@ -235,7 +236,9 @@ def _solve_bundle(
         own = sum(amount for _, amount in action.overhead) + action.cost * calls
         total = own
         children: list[WholeChoice] = []
-        for requirement in action.requires:
+        for requirement in sorted(
+            action.requires, key=lambda req: (req.mode != MODE_PER_USE, req.item)
+        ):
             once = requirement.mode != MODE_PER_USE
             need = requirement.qty if once else requirement.qty * calls
             sub = whole_choice(
@@ -250,6 +253,7 @@ def _solve_bundle(
                 # （`capability:minecraft:nether_complexes` 的成本里含
                 # `capability:nether_access`，另一条链也要它）。
                 want_children=True,
+                memo=memo,
             )
             if sub.cost is None:
                 total = None
@@ -281,8 +285,11 @@ def _solve_bundle(
             tree=True,
             payload=(action.action_id, calls, tuple(sorted(covered))),
         )
-        if best is None or total < best.cost:
-            best = node
+        # 按实付金额比价，保留未扣费的候选供上一层合并。否则同一趟村庄
+        # 在交易与绿宝石来源中被收两遍，可能让组合报价反而高于分开购买。
+        cost = dedupe_once_costs(node).cost
+        if cost < best_cost:
+            best, best_cost = node, cost
     memo[key] = (
         best
         if best is not None

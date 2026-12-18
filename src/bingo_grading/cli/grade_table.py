@@ -159,10 +159,8 @@ def _rows_from_curves(
     """在一份已求解的曲线上逐件取整次成本。单件与全库共用这一处。"""
     uncovered = graph.uncovered
     counts = graph.sources
-    # 只共享 `action_id` 索引（几千条，逐件重建纯属浪费）。
-    # **不共享 `memo`**：`best_whole_cost` 的 `seen` 是防环用的，某个物品在
-    # 宽松 `seen` 下算出的价会被严格链路的物品复用，环上的物品因此偏悲观——
-    # 实测 `waxed_copper_door` 单件 9.79、共享 memo 后 301.35。
+    # 整次求解器只缓存已定价的状态。同一张图和曲线只建一次索引与搜索表。
+    memo = {}
     by_id = {action.action_id: action for action in actionset.actions}
     rows = []
     for name in items:
@@ -172,6 +170,7 @@ def _rows_from_curves(
             name,
             args.count,
             actions_by_id=by_id,
+            memo=memo,
         )
         curve = solved.curve_of(name)
         try:
