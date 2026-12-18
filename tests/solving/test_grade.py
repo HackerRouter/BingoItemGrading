@@ -263,3 +263,17 @@ def test_table_file_picks_format_by_suffix(tmp_path: Path) -> None:
     assert grade.render_table_file([_row()], str(csv_path)) == "csv"
     assert csv_path.read_text(encoding="utf-8-sig").startswith("item,score")
     assert grade.render_table_file([_row()], str(tmp_path / "c.txt")) == "text"
+
+
+def test_gap_index_preserves_global_and_item_counts() -> None:
+    gaps = grade.GapCounts.of({
+        "missing:minecraft:torch": 1, "drop(foo):minecraft:torch": 2,
+        "missing:minecraft:coal": 4,
+    })
+    row = grade.row_of(
+        item="minecraft:torch", cost=2, whole_cost=2, route="make", route_label="",
+        feasible=True, sources=1, uncovered=gaps, segments=6,
+    )
+    assert row.uncovered_total == 7
+    assert row.uncovered_own == 3
+    assert row.confidence == "low"

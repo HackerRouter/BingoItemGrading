@@ -351,6 +351,22 @@ class DifficultyRow:
         }
 
 
+@dataclass(frozen=True)
+class GapCounts:
+    """同一张图只统计一次，保留全图总数和按物品归类的缺口数。"""
+
+    total: int
+    by_item: dict[str, int]
+
+    @classmethod
+    def of(cls, uncovered: dict[str, int]) -> GapCounts:
+        by_item: dict[str, int] = {}
+        for reason, count in uncovered.items():
+            item = reason.partition(":")[2]
+            by_item[item] = by_item.get(item, 0) + count
+        return cls(sum(uncovered.values()), by_item)
+
+
 def own_gaps(item: str, uncovered: dict[str, int]) -> int:
     """只数**目标物品自己**的缺口。
 
@@ -369,12 +385,7 @@ def own_gaps(item: str, uncovered: dict[str, int]) -> int:
     结构级的例子：`缺结构密度:minecraft:ancient_city`——那是「古代城市缺密度数据」，
     会让该结构下的所有物品都少一条来源，记到某一物品头上反而是错的。
     """
-    total = 0
-    for reason, count in uncovered.items():
-        _, _, subject = reason.partition(":")
-        if subject == item:
-            total += count
-    return total
+    return GapCounts.of(uncovered).by_item.get(item, 0)
 
 
 def real_gaps(uncovered: dict[str, int]) -> int:
@@ -410,7 +421,7 @@ def row_of(
     route: str,
     route_label: str,
     sources: int,
-    uncovered: dict[str, int],
+    uncovered: dict[str, int] | GapCounts,
     segments: int,
     demand: float = 1.0,
     variance: float = 0.0,
@@ -425,7 +436,8 @@ def row_of(
     它只用来算并列的 `p95_cost_tu` 与 `tail_score`，不影响两个维度各自的定义：
     `cost_score` 只看均值、`tail_score` 只看 p95，最终 `score = max(两者)`。
     """
-    own = own_gaps(item, uncovered)
+    gaps = uncovered if isinstance(uncovered, GapCounts) else GapCounts.of(uncovered)
+    own = gaps.by_item.get(item, 0)
     notes: list[str] = []
     p95: float | None = None
     cost_score: int | None = None
@@ -470,7 +482,7 @@ def row_of(
         route=route,
         route_label=route_label,
         sources=sources,
-        uncovered_total=sum(uncovered.values()),
+        uncovered_total=gaps.total,
         uncovered_own=own,
         segments=segments,
         confidence=confidence_of(

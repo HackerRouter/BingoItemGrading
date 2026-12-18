@@ -459,3 +459,21 @@ def test_whole_order_on_real_graph() -> None:
             bare = whole_choice(actions, lookup, item, 1, actions_by_id=by_id, memo=memo)
             assert bare.cost == tree.cost and bare.variance == tree.variance
             assert not bare.children
+
+
+def test_wider_budget_after_cheap_root_and_shared_memo() -> None:
+    """低预算查询裁掉的候选，在排除首选来源时仍须能够找回。"""
+    aset, result = _solved([
+        Action("cheap", "t", 2.0, {"t": 1}),
+        Action("backup", "t", 1.0, {"t": 1}, requires=(Requirement("x", 3, MODE_PER_USE),)),
+        Action("costly", "t", 20.0, {"t": 1}),
+        Action("get_x", "x", 3.0, {"x": 1}),
+    ], target="t")
+    memo = {}
+    def pick(*exclude):
+        return whole_choice(aset, result.curves, "t", 1, memo=memo, exclude=frozenset(exclude))
+
+    assert pick().cost == 2.0
+    assert pick("cheap").cost == 10.0
+    assert pick("cheap", "backup").cost == 20.0
+    assert pick().cost == 2.0

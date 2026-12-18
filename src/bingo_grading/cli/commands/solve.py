@@ -504,11 +504,11 @@ def cmd_grade(args: argparse.Namespace) -> int:
     这个回答「一张卡整体有多难，哪几件的分数不可信」。
     评分口径仍走 `bingo_grading.units.score_from_cost`，这里不另立一套。
     """
+    if getattr(args, "all", False):
+        return _grade_all(args)
     ctx = CaseContext.load(
         stats_path(args.pack_version, args.stats), dimension=args.dimension
     )
-    if getattr(args, "all", False):
-        return _grade_all(ctx, args)
     items = _grade_items(args)
     if not items:
         print_json({"error": "没有目标物品：用 --item / --file 给一份清单，或 --all 算全库"})

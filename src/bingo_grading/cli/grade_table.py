@@ -8,7 +8,6 @@ import math
 import sys
 from pathlib import Path
 
-from pathlib import Path
 from ..case.context import CaseContext, CaseError
 from ..plan import PlanError, SolveError, SupplyError, TierError
 from ..plan import solve as solve_plan
@@ -157,7 +156,7 @@ def _rows_from_curves(
     bar=None,
 ):
     """在一份已求解的曲线上逐件取整次成本。单件与全库共用这一处。"""
-    uncovered = graph.uncovered
+    gaps = grade_module.GapCounts.of(graph.uncovered)
     counts = graph.sources
     # 整次求解器只缓存已定价的状态。同一张图和曲线只建一次索引与搜索表。
     memo = {}
@@ -190,7 +189,7 @@ def _rows_from_curves(
                 route=action_id or ("" if segment is None else segment.action_id),
                 route_label=label or ("" if segment is None else segment.label),
                 sources=counts.get(name, 0),
-                uncovered=uncovered,
+                uncovered=gaps,
                 segments=len(curve.segments),
                 demand=args.count,
                 variance=spread,
@@ -455,13 +454,10 @@ def _emit_histogram(rows, actionset, solved, args: argparse.Namespace) -> dict:
 
 
 
-def _grade_all(ctx: CaseContext, args: argparse.Namespace) -> int:
+def _grade_all(args: argparse.Namespace) -> int:
     """全库联合计算：读落盘动作图 + 一次求解 + 逐件取整次成本。
 
-    逐件跑 `build()` + `solve()` 是 1414 × (215 + 178) ms ≈ 9 分钟，因为每件的
-    动作图本来就含它整条配方链（单件 356 个动作），逐件等于把那批动作反复
-    重建。联合跑一次建图 5.4s、一次求解 5.0s（curves 覆盖 1271 个物品），
-    剩下只是逐件在已有曲线上取整次成本。
+    全库共用一份曲线和整次价格表。
 
     图落盘在 `build/<pack>/actions.jsonl`：存在且输入指纹一致就复用，
     不存在就构建并写盘，指纹不一致则报错要求重建。
@@ -477,12 +473,20 @@ def _grade_all(ctx: CaseContext, args: argparse.Namespace) -> int:
         index_path=index_path,
         stats_path=stats_path(args.pack_version, args.stats),
     )
-    if getattr(args, "rebuild", False):
+
+    # 已有图仍逐次校验完整输入指纹。只有建图才需要展开统计快照。
+    def build() -> None:
+        ctx = CaseContext.load(
+            stats_path(args.pack_version, args.stats), dimension=args.dimension
+        )
         _build_and_write(ctx, args, index_path, path, digest)
+
+    if getattr(args, "rebuild", False):
+        build()
     try:
         graph = actionsets.read(path, expect_digest=digest)
     except actionsets.ActionsFileMissing:
-        _build_and_write(ctx, args, index_path, path, digest)
+        build()
         graph = actionsets.read(path, expect_digest=digest)
     except actionsets.ActionsFileError as exc:
         print_json({"error": str(exc)})

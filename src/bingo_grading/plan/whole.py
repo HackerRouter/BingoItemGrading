@@ -23,6 +23,7 @@ import math
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 from .actions import MODE_PER_USE, Action, ActionSet, Requirement, is_discrete
 from .supply import Curve, Segment
@@ -64,6 +65,11 @@ class WholeChoice:
     # `dedupe_once_costs` 走 `dataclasses.replace`，会原样保留。
     payload: object = None
 
+    @cached_property
+    def _as_once(self) -> WholeChoice:
+        """同一棵子树可能是多个候选的一次性前置，仅标记一次。"""
+        return replace(self, once=True)
+
     @property
     def feasible(self) -> bool:
         return self.cost is not None
@@ -84,7 +90,7 @@ class _Source:
     overhead: float = 0.0
     requires: tuple[Requirement, ...] = ()
 
-    def offer(self, state: _State) -> _Offer:
+    def offer(self, state: _State, cap: float) -> _Offer | None:
         item, need = state
         if self.action is None:
             # 并行段没有单一动作，保留线性计价与本段的方差。
@@ -96,9 +102,12 @@ class _Source:
         calls = need / self.effective
         if self.discrete:
             calls = float(max(1, math.ceil(calls - _EPS)))
+        own = self.overhead + self.action.cost * calls
+        if own > cap:
+            return None
         cv = self.action.yield_cv if item == self.action.item else 0.0
         return _Offer(
-            self, calls, self.overhead + self.action.cost * calls,
+            self, calls, own,
             need * (self.action.cost * cv / self.effective) ** 2,
             tuple(
                 ((req.item, req.qty * calls), False) if req.mode == MODE_PER_USE
@@ -121,8 +130,10 @@ class _Offer:
     def tree(
         self, state: _State, child_of: Callable[[_State], WholeChoice]
     ) -> WholeChoice:
+        # 缓存中的根没有 once 标记。消耗品可直接共享不可变子树。
         children = tuple(
-            replace(child_of(key), once=once) for key, once in self.inputs
+            child_of(key)._as_once if once else child_of(key)
+            for key, once in self.inputs
         )
         return WholeChoice(
             item=state[0], need=state[1],
@@ -164,7 +175,7 @@ class _Search:
         self.exact: dict[_State, _Price] = {}
         self.trees: dict[_State, WholeChoice] = {}
         self.refined: dict[_State, WholeChoice] = {}
-        self.options: dict[_State, tuple[WholeChoice, ...]] = {}
+        self.options: dict[_State, tuple[float, tuple[WholeChoice, ...]]] = {}
 
     def _sources(self, name: str) -> tuple[_Source, ...]:
         curve = self.curves.get(name)
@@ -329,7 +340,10 @@ class _Search:
             cap = caps[state] = min(-negative, upper * (1 + _EPS) + _EPS)
             # 叶子不需要任何前置，等价时深度最小。特别地，免费叶子让
             # 同价的放大环（如 A → 2B → 4A）无需展开更多件数。
-            offers = [src.offer(state) for src in self.sources[state[0]]]
+            offers = [
+                offer for src in self.sources[state[0]]
+                if (offer := src.offer(state, cap)) is not None
+            ]
             leaf = min((o.own for o in offers if not o.inputs), default=math.inf)
             for offer in offers:
                 bounds = [self.low(k) for k, _ in offer.inputs]
@@ -368,26 +382,36 @@ class _Search:
             self.trees[state] = self.exact[state].offer.tree(state, self.raw)
         return self.trees[state]
 
-    def alternatives(self, state: _State) -> tuple[WholeChoice, ...]:
-        """逐个替换顶层来源，配上各自的原始最优前置。"""
-        if state not in self.options:
+    def alternatives(self, state: _State, cap: float) -> tuple[WholeChoice, ...]:
+        """只展开可能在预算内的备选。更宽的预算能复用给更窄的查询，反向须重算。"""
+        cached = self.options.get(state)
+        if cached is None or cached[0] < cap:
             choices = []
             for src in self.sources[state[0]]:
                 if src is self.exact[state].offer.source:
                     continue
-                offer = src.offer(state)
+                offer = src.offer(state, cap)
+                if offer is None:
+                    continue
+                # once 在兄弟分支中可能免费。这里只加消耗品的线性下界，
+                # 忽略所有一次性前置，不能用含 once 的原始价来剪枝。
+                floor = offer.own + sum(
+                    self.unit[name] * qty for (name, qty), once in offer.inputs if not once
+                )
+                if floor > cap + _EPS * (1 + cap):
+                    continue
                 if any(self.price(key) is None for key, _ in offer.inputs):
                     continue
                 tree = offer.tree(state, self.raw)
                 if not any(_contains(child, state) for child in tree.children):
                     choices.append(tree)
-            self.options[state] = tuple(choices)
-        return self.options[state]
+            self.options[state] = cached = cap, tuple(choices)
+        return cached[1]
 
-    def candidates(self, state: _State, refine: bool) -> Iterator[WholeChoice]:
+    def candidates(self, state: _State, refine: bool, cap: float) -> Iterator[WholeChoice]:
         """保持原始定价与共享优惠分离，所有候选都保留未扣费的完整子树。"""
         yield self.raw(state)
-        yield from self.alternatives(state)
+        yield from self.alternatives(state, cap)
         offer = self.exact[state].offer
         if not refine or not offer.inputs:
             return
@@ -399,7 +423,7 @@ class _Search:
             # 例如重生锚的哭泣黑曜石和萤石可以共用下界入口。单独选最便宜的
             # 来源会错过共享，因此再试逐个替换一条分支，不枚举笛卡尔积。
             for key in materials:
-                for alt in self.alternatives(key):
+                for alt in self.alternatives(key, cap):
                     yield offer.tree(state, lambda k: alt if k == key else self.raw(k))
 
     def choose(
@@ -419,10 +443,13 @@ class _Search:
 
         best = None
         best_cost = math.inf
-        for candidate in self.candidates(state, refine):
+        # 未排除根来源时，原始树去重只会更便宜。替换一条消耗品分支时
+        # 仍用整棵树的上界，不能拿该分支单独的原价挡掉可共享的路线。
+        cap = math.inf if exclude else self.exact[state].cost
+        for candidate in self.candidates(state, refine, cap):
             if candidate.action_id in exclude:
                 continue
-            cost = dedupe_once_costs(candidate).cost if refine else candidate.cost
+            cost = _paid_cost(candidate, set()) if refine else candidate.cost
             if cost < best_cost and not any(
                 _contains(c, state) for c in candidate.children
             ):
@@ -432,6 +459,19 @@ class _Search:
         if not exclude and refine:
             self.refined[state] = best
         return best
+
+
+def _paid_cost(node: WholeChoice, paid: set[str]) -> float:
+    """只给完整候选树比价。沿用 dedupe_once_costs 的前序扣费及求和顺序，
+    只有胜出的路线才需要构造带 already_paid 和方差的展示树。
+    """
+    if node.once:
+        if node.item in paid:
+            return 0.0
+        paid.add(node.item)
+    if not node.children:
+        return node.own_cost
+    return node.own_cost + sum(_paid_cost(child, paid) for child in node.children)
 
 
 def _contains(tree: WholeChoice, state: _State) -> bool:
