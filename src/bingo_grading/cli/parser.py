@@ -121,6 +121,11 @@ def build_parser() -> argparse.ArgumentParser:
             "落盘图缺失或输入指纹过期时也需要它。"
         ),
     )
+    grade.add_argument(
+        "--cache-grades",
+        action="store_true",
+        help="仅 --all：在动作图旁缓存上次价格，图变化时重算受影响的目标；--rebuild 强制刷新。",
+    )
     grade.set_defaults(handler=cmd_grade)
 
     plan = sub.add_parser(

@@ -18,6 +18,7 @@ from ..sources import actionsets
 from ..sources import graph as graph_module
 from ..sources import index as source_index
 
+from .grade_cache import GradeCache, Price
 from .common import _close, _progress, _write_console, index_path, print_json, stats_path
 
 
@@ -154,6 +155,7 @@ def _rows_from_curves(
     args: argparse.Namespace,
     *,
     bar=None,
+    prices: dict[str, Price] | None = None,
 ):
     """在一份已求解的曲线上逐件取整次成本。单件与全库共用这一处。"""
     gaps = grade_module.GapCounts.of(graph.uncovered)
@@ -161,8 +163,8 @@ def _rows_from_curves(
     # 整次求解器只缓存已定价的状态。同一张图和曲线只建一次索引与搜索表。
     memo = {}
     by_id = {action.action_id: action for action in actionset.actions}
-    rows = []
-    for name in items:
+
+    def quote(name: str) -> Price:
         whole, action_id, label, spread = grade_module.best_whole_cost(
             actionset,
             solved.curves,
@@ -180,19 +182,35 @@ def _rows_from_curves(
             amortised = curve.cost(args.count)
         except SupplyError:
             amortised = math.inf
+        return Price(
+            amortised if math.isfinite(amortised) else None,
+            whole,
+            action_id or ("" if segment is None else segment.action_id),
+            label or ("" if segment is None else segment.label),
+            spread,
+            len(curve.segments),
+        )
+
+    rows = []
+    for name in items:
+        price = prices.get(name) if prices is not None else None
+        if price is None:
+            price = quote(name)
+            if prices is not None:
+                prices[name] = price
         rows.append(
             grade_module.row_of(
                 item=name,
-                cost=amortised if math.isfinite(amortised) else None,
-                whole_cost=whole,
-                feasible=whole is not None,
-                route=action_id or ("" if segment is None else segment.action_id),
-                route_label=label or ("" if segment is None else segment.label),
+                cost=price.cost,
+                whole_cost=price.whole,
+                feasible=price.whole is not None,
+                route=price.route,
+                route_label=price.label,
                 sources=counts.get(name, 0),
                 uncovered=gaps,
-                segments=len(curve.segments),
+                segments=price.segments,
                 demand=args.count,
-                variance=spread,
+                variance=price.variance,
             )
         )
         if bar is not None:
@@ -457,7 +475,8 @@ def _emit_histogram(rows, actionset, solved, args: argparse.Namespace) -> dict:
 def _grade_all(args: argparse.Namespace) -> int:
     """全库联合计算：读落盘动作图 + 一次求解 + 逐件取整次成本。
 
-    全库共用一份曲线和整次价格表。
+    全库共用一份曲线和整次价格表。指定 --cache-grades 时复用上次价格；
+    动作图变更后重算连续曲线，按前置依赖更新整次价格。
 
     图落盘在 `build/<pack>/actions.jsonl`：存在且输入指纹一致就复用，
     不存在就构建并写盘，指纹不一致则报错要求重建。
@@ -501,14 +520,32 @@ def _grade_all(args: argparse.Namespace) -> int:
         f"动作图 {path}：{len(actionset.actions)} 个动作、budget={graph.budget}",
         file=sys.stderr,
     )
-    bar = _progress(1, "求解全库图")
-    solved = solve_plan(actionset, items[0], args.count, prune_dominated=True)
-    _close(bar)
+    cache = None
+    if getattr(args, "cache_grades", False):
+        cache = GradeCache.open(
+            path, actionset, items, args.count, rebuild=getattr(args, "rebuild", False)
+        )
+    solved = None
+    if cache is not None and cache.hit:
+        curve_count, budget = len(cache.signatures), cache.budget
+    else:
+        bar = _progress(1, "求解全库图")
+        solved = solve_plan(actionset, items[0], args.count, prune_dominated=True)
+        _close(bar)
+        curve_count, budget = len(solved.curves), solved.budget
+        if cache is not None:
+            cache.refresh(actionset, solved.curves, budget)
 
     counts = graph.sources
+    prices = cache.prices if cache is not None else None
+    if prices is not None:
+        hits = sum(name in prices for name in items)
+        print(f"价格缓存：复用 {hits}/{len(items)} 件", file=sys.stderr)
     bar = _progress(len(items), "取整次成本")
-    rows = _rows_from_curves(graph, actionset, solved, items, args, bar=bar)
+    rows = _rows_from_curves(graph, actionset, solved, items, args, bar=bar, prices=prices)
     _close(bar)
+    if cache is not None and not cache.hit:
+        cache.save(items)
 
     payload = {
         "pack": args.pack_version,
@@ -520,8 +557,8 @@ def _grade_all(args: argparse.Namespace) -> int:
             "items": len(items),
             "records": sum(counts.values()),
             "actions": len(actionset.actions),
-            "curves": len(solved.curves),
-            "budget": solved.budget,
+            "curves": curve_count,
+            "budget": budget,
         },
     }
     if args.out:
