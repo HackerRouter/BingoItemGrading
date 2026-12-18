@@ -25,11 +25,6 @@ needs_data = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="module")
-def ctx() -> CaseContext:
-    return CaseContext.load(SNAPSHOT)
-
-
 # ---------------------------------------------------------------- 纯逻辑
 
 

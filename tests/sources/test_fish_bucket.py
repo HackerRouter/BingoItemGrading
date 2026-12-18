@@ -21,11 +21,6 @@ needs_data = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="module")
-def ctx() -> CaseContext:
-    return CaseContext.load(SNAPSHOT)
-
-
 @needs_data
 def test_scoop_source_is_reachable(ctx: CaseContext) -> None:
     """`code/mob_buckets` 是代码推导的来源，没有掉落期望，必须单独建模。"""

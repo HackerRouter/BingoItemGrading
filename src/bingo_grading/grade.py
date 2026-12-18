@@ -55,7 +55,7 @@ HARMLESS_PREFIXES = (
 LOW_SEGMENT_COUNT = 1
 # 段数到多少算「来源够多」。三档以内说明选择余地很窄。
 NARROW_SEGMENT_COUNT = 3
-# 清单超过这个件数就改用整图求解：单件走目标子图约 1.5 秒，整图一次约 6 秒。
+# 保留原有小清单的逐件异常诊断及直方图剪枝口径，求解本身已共用依赖子图。
 JOINT_THRESHOLD = 4
 
 # 尾部成本的分位系数由 `plan/supply.py::TAIL_Z` 提供（文件头已 import）：

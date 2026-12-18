@@ -198,7 +198,7 @@ class _Search:
             ))
         return tuple(sorted(result, key=lambda src: src.segment.action_id))
 
-    def prepare(self, item: str) -> None:
+    def prepare(self, item: str) -> dict[str, set[str]]:
         """增量计算可达物品的单价下界、固定下界和一条可行路线的成本上界。
 
         base 忽略可分割动作的自身时间，离散动作至少一次。unit 忽略固定开销、
@@ -211,7 +211,7 @@ class _Search:
         以处理边际成本为零的来源。没有出口的环始终保留无穷大。
         """
         if item in self.sources:
-            return
+            return {}
         users: dict[str, set[str]] = {}
         stack = [item]
         while stack:
@@ -288,6 +288,7 @@ class _Search:
                 if parent not in queued:
                     pending.append(parent)
                     queued.add(parent)
+        return users  # 本次新建的子图中，前置物品到使用方的反向边。
 
     def low(self, key: _State) -> float:
         hit = self.exact.get(key)
@@ -382,6 +383,13 @@ class _Search:
             self.trees[state] = self.exact[state].offer.tree(state, self.raw)
         return self.trees[state]
 
+    def floor(self, offer: _Offer) -> float:
+        # once 在兄弟分支中可能免费。这里只加消耗品的线性下界，
+        # 忽略所有一次性前置，不能用含 once 的原始价来剪枝。
+        return offer.own + sum(
+            self.unit[name] * qty for (name, qty), once in offer.inputs if not once
+        )
+
     def alternatives(self, state: _State, cap: float) -> tuple[WholeChoice, ...]:
         """只展开可能在预算内的备选。更宽的预算能复用给更窄的查询，反向须重算。"""
         cached = self.options.get(state)
@@ -393,12 +401,7 @@ class _Search:
                 offer = src.offer(state, cap)
                 if offer is None:
                     continue
-                # once 在兄弟分支中可能免费。这里只加消耗品的线性下界，
-                # 忽略所有一次性前置，不能用含 once 的原始价来剪枝。
-                floor = offer.own + sum(
-                    self.unit[name] * qty for (name, qty), once in offer.inputs if not once
-                )
-                if floor > cap + _EPS * (1 + cap):
+                if self.floor(offer) > cap + _EPS * (1 + cap):
                     continue
                 if any(self.price(key) is None for key, _ in offer.inputs):
                     continue
@@ -412,8 +415,12 @@ class _Search:
         """保持原始定价与共享优惠分离，所有候选都保留未扣费的完整子树。"""
         yield self.raw(state)
         yield from self.alternatives(state, cap)
+        if refine:
+            yield from self.refinements(state, cap)
+
+    def refinements(self, state: _State, cap: float) -> Iterator[WholeChoice]:
         offer = self.exact[state].offer
-        if not refine or not offer.inputs:
+        if not offer.inputs:
             return
 
         # 只沿已确定的原始树递归，备选来源互相依赖也不会无限递归。
@@ -586,6 +593,98 @@ def whole_choice(
     return root if want_children else replace(root, children=(), tree=False)
 
 
+def ranked_sources(actionset, curves, item: str, demand: float) -> list[tuple[float, WholeChoice]]:
+    """按顶层动作分组，每组取实付最低者，返回 (实付价, 未扣费树)。
+
+    排除某个根动作不改变其它候选的前置。一次枚举与逐次排除等价；
+    平价时按胜出候选自身的出现次序排，不能用该动作首次出现的次序。
+    """
+    state = (item, demand)
+    search = _Search(actionset, curves, None, frozenset())
+    search.prepare(item)
+    if search.price(state) is None:
+        return []
+    winners: dict[str, tuple[float, int, WholeChoice]] = {}
+    for index, tree in enumerate(search.candidates(state, True, math.inf)):
+        cost = _paid_cost(tree, set())
+        old = winners.get(tree.action_id)
+        if not cost < (old[0] if old else math.inf):
+            continue
+        if not any(_contains(c, state) for c in tree.children):
+            winners[tree.action_id] = (cost, index, tree)
+    return [(cost, tree) for cost, _, tree in sorted(winners.values())]
+
+
+def branch_choices(
+    actionset: ActionSet,
+    curves: dict[str, Curve],
+    item: str,
+    demand: float,
+    *,
+    seen: frozenset[str],
+    actions_by_id: dict[str, Action],
+    action_ids: list[str],
+    limit: int,
+) -> tuple[list[tuple[float, WholeChoice]], list[str]]:
+    """展开图的备选来源，返回前 limit 条未扣费树（0 为全部）和不可行的动作。
+
+    同一组祖先限制只求一次。按曲线原顺序打破平价，保留被依赖环挡住的来源，
+    但不为排在分支上限以外的可行来源制造「依赖自己」提示。
+    """
+    state = (item, demand)
+    search = _Search(actionset, curves, actions_by_id, seen)
+    users = search.prepare(item)
+    price = search.price(state)
+    if price is None:
+        return [], action_ids
+    sources = {src.segment.action_id: src for src in search.sources[item]}
+    # 从根沿反向边标记能依赖回根的物品。对其余前置，有限的 base 已经
+    # 证明存在出口，超预算时无需展开它们的需求状态就能排除循环。
+    recursive = {item}
+    pending = [item]
+    while pending:
+        for name in users[pending.pop()]:
+            if name not in recursive:
+                recursive.add(name)
+                pending.append(name)
+
+    blocked = []
+    # 最大堆堆顶是当前末名，只有确定可行的实付价才能作为上界。
+    kept: list[tuple[float, int, WholeChoice]] = []
+    for index, action_id in enumerate(action_ids):
+        src = sources.get(action_id)
+        offer = src.offer(state, math.inf) if src is not None else None
+        if offer is None or any(
+            not math.isfinite(search.base[key[0]]) for key, _ in offer.inputs
+        ):
+            blocked.append(action_id)
+            continue
+        cap = -kept[0][0] if limit and len(kept) == limit else math.inf
+        too_high = search.floor(offer) > cap + _EPS * (1 + cap)
+        if any(
+            search.price(key) is None or _contains(search.raw(key), state)
+            for key, _ in offer.inputs if not too_high or key[0] in recursive
+        ):
+            blocked.append(action_id)
+            continue
+        if too_high:
+            continue
+        # 与 choose 相同，只有原始最优动作会继续尝试共享前置的替换。
+        tree = offer.tree(state, search.raw)
+        cost = _paid_cost(tree, set())
+        if src is price.offer.source:
+            for alt in search.refinements(state, cap):
+                paid = _paid_cost(alt, set())
+                if paid < cost and not any(_contains(c, state) for c in alt.children):
+                    tree, cost = alt, paid
+        entry = (-cost, -index, tree)
+        if limit and len(kept) == limit:
+            heapq.heappushpop(kept, entry)
+        else:
+            heapq.heappush(kept, entry)
+    return [(-cost, tree) for cost, _, tree in sorted(kept, reverse=True)], blocked
+
+
 def whole_choices(
     actionset,
     curves,
@@ -594,33 +693,12 @@ def whole_choices(
     *,
     limit: int = 3,
 ) -> list[WholeChoice]:
-    """按整次口径列前 `limit` 条路线：每次排除上一条的顶层动作。
-
-    与 `rank_paths` 的语义一致——第 k 条只替换**本物品**的来源，前置各取自己的整次最优。
-    仅在选根时排除已返回的动作，前置可安全复用。
-    """
-    by_id = {action.action_id: action for action in actionset.actions}
-    memo = {}
-    seen_actions: set[str] = set()
-    out: list[WholeChoice] = []
-    while len(out) < max(1, limit):
-        choice = whole_choice(
-            actionset,
-            curves,
-            item,
-            demand,
-            memo=memo,
-            actions_by_id=by_id,
-            want_children=True,
-            exclude=frozenset(seen_actions),
-        )
-        if choice.cost is None:
-            break
-        out.append(choice)
-        if not choice.action_id:
-            break
-        seen_actions.add(choice.action_id)
-    return out
+    """返回每个顶层动作的最佳路线，只为展示的路线生成去重后的决策树。"""
+    if limit <= 1:
+        choice = whole_choice(actionset, curves, item, demand, want_children=True)
+        return [choice] if choice.feasible else []
+    ranked = ranked_sources(actionset, curves, item, demand)
+    return [dedupe_once_costs(tree) for _, tree in ranked[:limit]]
 
 
 def to_step_tree(choice: WholeChoice, *, depth: int = 32) -> "Step":
