@@ -99,17 +99,13 @@ class Plan:
     alternatives: tuple[Segment, ...] = ()
     crossovers: tuple[Crossover, ...] = ()
     missing: str = ""
+    # 细档与 SABCD 由调用方按整次口径和当前动作图的维度门锚点填入。
+    tier: int | None = None
+    band: str | None = None
 
     @property
     def feasible(self) -> bool:
         return not self.missing and math.isfinite(self.cost)
-
-    @property
-    def tier(self) -> int | None:
-        """成本落在第几档（`bingo_grading.units.TIER_BOUNDS`）。不可行时为 `None`。"""
-        if not self.feasible or self.cost <= 0:
-            return None
-        return units.tier_of(self.cost)
 
     @property
     def score(self) -> int | None:
@@ -132,6 +128,7 @@ class Plan:
             "feasible": self.feasible,
             "cost_tu": None if not math.isfinite(self.cost) else round(self.cost, 4),
             "tier": self.tier,
+            "band": self.band,
             "score": self.score,
             "curve_cost_tu": (
                 None if not math.isfinite(self.curve_cost) else round(self.curve_cost, 4)

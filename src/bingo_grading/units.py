@@ -1,19 +1,17 @@
 """单位、档位与分数映射。
 
-本文件只管**换算与评分口径**：TU 的定义、时间档位、档位系数、分数零点。
-游戏数据不在这里——方块破坏与熔炼时长、移动倍率、模型规模、世界事实
-全部在 `gamedata.py`（那份文件按主题分区）。
-调这里的常量等于调分数表，调用方只能引用这里导出的名字。
+本文件只管**换算与评分口径**：TU 的定义、以维度入口为锚的细档表、档位系数、
+诊断用的连续分数刻度。游戏数据不在这里——方块破坏与熔炼时长、移动倍率、
+模型规模、世界事实全部在 `gamedata.py`（那份文件按主题分区）。
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 # **1 TU = 1 秒**。TU 就是秒，不再存第二个“1 TU 等于 7 秒”的换算。
 # 移动、挖掘、交互的秒数直接就是成本，日志里的 TU 数字不用心算。
-#
-# 档位边界与分数零点都是绝对 TU 值，改这里必须同步 ×N（否则分布整体漂移）。
 SECONDS_PER_TU = 1.0
 
 # 1 TU 对应的地表直线跑图格数 = 1 秒 × 疾跑速度。
@@ -29,21 +27,13 @@ RUN_BLOCKS_PER_TU = 5.612
 # 奔跑时 1 格所需的 TU（= 秒）。
 TU_PER_BLOCK_RUN = 1.0 / RUN_BLOCKS_PER_TU
 
-# 时间档位的区间边界（秒）。第一档下界 7 秒，第五档上界 21000 秒（约 5.8 小时）。
-# 沿用旧口径 1 TU = 7 秒时的原值 ×7，所以档位分布不变。
-TIER_BOUNDS: tuple[tuple[float, float], ...] = (
-    (7.0, 70.0),
-    (70.0, 210.0),
-    (210.0, 700.0),
-    (700.0, 2100.0),
-    (2100.0, 21000.0),
-)
-
-# 档位代表值 = 档内几何中点。档位从 1 开始编号。
-TIER_REPRESENTATIVE: dict[int, float] = {
-    index + 1: math.sqrt(low * high)
-    for index, (low, high) in enumerate(TIER_BOUNDS)
-}
+# 细档的档距：每上一档成本 ×2。
+TIER_RATIO = 2.0
+# 下界入口以下的细档（主世界梯度）。8 档按 G_N / 2^k 切分：
+# 前 4 档为 D（< G_N/16），接着 2 档为 C（[G_N/16, G_N/4)），后 2 档为 B（[G_N/4, G_N)）。
+OVERWORLD_TIER_COUNT = 8
+# 末地入口以上的细档：4 道切点（2/4/8/16 倍 G_E）分成 5 档，最高档开放到无穷。
+END_TIER_COUNT = 5
 
 # `free_coverage` 三档系数。
 FREE_COVERAGE: dict[str, float] = {"low": 0.2, "medium": 0.5, "high": 0.8}
@@ -74,7 +64,7 @@ SCORE_MAX = 30
 # 分数的零点：`SCORE_FLOOR` 秒记 0 分。
 #
 # 它**不参与成本计算**，只决定 0 分档覆盖多宽。取 0.7 秒（旧口径 0.1 TU），
-# 让「顺手拿」的量级落在 0 分，同时不与档位第一档下界（7 秒）挤在一起。
+# 让「顺手拿」的量级落在 0 分。
 SCORE_FLOOR = 0.7
 # 每 1 分对应几个倍频程的倒数：2.0 → 每分 ×√2。
 SCORE_STEP = 2.0
@@ -84,28 +74,120 @@ class UnitError(ValueError):
     """档位名或数值不合法。"""
 
 
-def tier_of(cost: float) -> int:
-    """**已短路：恒返回 -1**（2026-12-13）。
+@dataclass(frozen=True)
+class TierBand:
+    """细档区间：`[low, high)`，以及它合并成的 SABCD 分级。"""
 
-    档位边界（`TIER_BOUNDS`）缺乏可靠依据，输出档位会让读者把它当成
-    「已验证的难度分级」而误判。在档位算法重定并重新标定锚点之前，
-    一律返回 -1 表示「未定档」；成本数值本身（`cost` / `whole_cost_tu`）
-    与分数（`score_from_cost`，按连续成本算）不受影响。
+    tier: int
+    band: str
+    low: float
+    high: float
 
-    仍保留负数校验与 `UnitError`，避免调用侧把「输入非法」和
-    「档位未定」混为一谈。
+
+@dataclass(frozen=True)
+class TierScale:
+    """由两道维度入口成本锚定的细档表。
+
+    维度入口成本由调用方从当前动作图按整次调用口径解出（需求 1 件），
+    本类只负责换算；因此模型修正改变入口成本时，档位边界会跟着变。
+
+    - 主世界（`< nether_gate`）：8 档，按 `nether_gate / 2^k` 切分；
+    - 下界（`[nether_gate, end_gate)`）：按 `nether_gate × 2^k` 切分，
+      不足整倍的一段并到 `end_gate`；
+    - 末地（`>= end_gate`）：从 `end_gate` 起按 ×2 切 5 档，最高档开放。
     """
-    if cost < 0:
-        raise UnitError(f"代价不能为负：{cost}")
-    return -1
 
+    nether_gate: float
+    end_gate: float
+    entries: tuple[TierBand, ...]
 
-def tier_representative(cost: float) -> float:
-    """代价所在档位的代表值。档位已短路为 -1，此时返回 NaN。"""
-    tier = tier_of(cost)
-    if tier < 0:
-        return math.nan
-    return TIER_REPRESENTATIVE[tier]
+    @property
+    def tier_count(self) -> int:
+        return len(self.entries)
+
+    @classmethod
+    def from_gates(cls, nether_gate: float, end_gate: float) -> "TierScale":
+        for name, value in (("下界", nether_gate), ("末地", end_gate)):
+            if (
+                not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise UnitError(f"{name}入口成本必须为正的有限数：{value}")
+        if nether_gate >= end_gate:
+            raise UnitError(
+                f"末地入口成本必须高于下界入口：{nether_gate} >= {end_gate}"
+            )
+        entries: list[TierBand] = []
+        previous = 0.0
+        # 主世界：8 档，边界 G_N/128 ... G_N/2，最后一档上界 G_N。
+        for index in range(OVERWORLD_TIER_COUNT):
+            high = (
+                nether_gate
+                if index == OVERWORLD_TIER_COUNT - 1
+                else nether_gate / (TIER_RATIO ** (OVERWORLD_TIER_COUNT - 1 - index))
+            )
+            tier = len(entries) + 1
+            if index < OVERWORLD_TIER_COUNT // 2:
+                band = "D"
+            elif index < 3 * OVERWORLD_TIER_COUNT // 4:
+                band = "C"
+            else:
+                band = "B"
+            entries.append(TierBand(tier, band, previous, high))
+            previous = high
+        # 下界：G_N × 2^k 直到 G_E，最后一档上界就是 G_E。
+        highs: list[float] = []
+        step = nether_gate * TIER_RATIO
+        while step < end_gate:
+            highs.append(step)
+            step *= TIER_RATIO
+        highs.append(end_gate)
+        for high in highs:
+            tier = len(entries) + 1
+            entries.append(TierBand(tier, "A", previous, high))
+            previous = high
+        # 末地：从 G_E 起按 ×2 切 5 档，最高档开放。
+        for index in range(END_TIER_COUNT):
+            high = (
+                end_gate * (TIER_RATIO ** (index + 1))
+                if index < END_TIER_COUNT - 1
+                else math.inf
+            )
+            tier = len(entries) + 1
+            entries.append(TierBand(tier, "S", previous, high))
+            previous = high
+        return cls(
+            nether_gate=float(nether_gate),
+            end_gate=float(end_gate),
+            entries=tuple(entries),
+        )
+
+    def tier_of(self, cost: float) -> int:
+        """成本落在第几个细档（从 1 开始）。"""
+        if not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost <= 0:
+            raise UnitError(f"代价必须为正：{cost}")
+        for entry in self.entries:
+            if cost < entry.high:
+                return entry.tier
+        return self.entries[-1].tier
+
+    def band_of_tier(self, tier: int) -> str:
+        """细档号 → SABCD 分级。"""
+        if not 1 <= tier <= len(self.entries):
+            raise UnitError(f"档位越界：{tier} 不在 1–{len(self.entries)}")
+        return self.entries[tier - 1].band
+
+    def band_of(self, cost: float) -> str:
+        """成本 → SABCD 分级。"""
+        return self.band_of_tier(self.tier_of(cost))
+
+    def bounds_of_tier(self, tier: int) -> tuple[float, float]:
+        """细档的 `[low, high)` 成本区间；最高档 `high` 为 `inf`。"""
+        if not 1 <= tier <= len(self.entries):
+            raise UnitError(f"档位越界：{tier} 不在 1–{len(self.entries)}")
+        entry = self.entries[tier - 1]
+        return entry.low, entry.high
 
 
 def free_coverage(name: str) -> float:
@@ -137,10 +219,10 @@ def variance_tier_for_probability(probability: float) -> str:
 
 
 def score_from_cost(cost: float) -> int:
-    """代价（TU）→ 0–30 整数档位：每 1 分 = 成本 ×√2。
+    """代价（TU）→ 0–30 诊断分数：每 1 分 = 成本 ×√2。
 
-    零点在 `SCORE_FLOOR`（0.1 TU ≈ 0.5 秒）：比它更便宜的夹到 0 分，
-    因为那已经是「顺手拿」的量级，再分档没有意义。
+    零点在 `SCORE_FLOOR`（0.7 秒）：比它更便宜的夹到 0 分。定级用 `TierScale`，
+    这个分数只用于快速看成本量级。
     """
     if cost <= 0:
         raise UnitError(f"代价必须为正：{cost}")

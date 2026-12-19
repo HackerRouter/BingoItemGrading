@@ -42,10 +42,12 @@ def print_json(payload: dict) -> None:
 
 
 
-def _tier(cost: float) -> int:
-    from ..units import tier_of
+def _tier(cost: float, scale: "units.TierScale | None" = None) -> int | None:
+    from .. import units
 
-    return tier_of(cost)
+    if scale is None:
+        return None
+    return scale.tier_of(cost)
 
 
 

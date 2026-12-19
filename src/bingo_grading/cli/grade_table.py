@@ -13,6 +13,7 @@ from ..plan import PlanError, SolveError, Solved, SupplyError, TierError
 from ..plan import solve as solve_plan
 from .. import grade as grade_module
 from .. import histogram as histogram_module
+from .. import tiering, units
 from ..sources import actions as source_actions
 from ..sources import actionsets
 from ..sources import graph as graph_module
@@ -171,10 +172,16 @@ def _rows_from_curves(
     *,
     bar=None,
     prices: dict[str, Price] | None = None,
+    tier_scale: units.TierScale | None = None,
 ):
     """在一份已求解的曲线上逐件取整次成本。单件与全库共用这一处。"""
     gaps = grade_module.GapCounts.of(graph.uncovered)
     counts = graph.sources
+    if tier_scale is None:
+        if solved is not None:
+            tier_scale = tiering.scale_from_curves(actionset, solved.curves)
+        if tier_scale is None:
+            tier_scale = tiering.scale_for_graph(graph.actionset, solved)
     # 整次求解器只缓存已定价的状态。同一张图和曲线只建一次索引与搜索表。
     memo = {}
     by_id = {action.action_id: action for action in actionset.actions}
@@ -226,6 +233,7 @@ def _rows_from_curves(
                 segments=price.segments,
                 demand=args.count,
                 variance=price.variance,
+                tier_scale=tier_scale,
             )
         )
         if bar is not None:

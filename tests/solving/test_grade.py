@@ -231,9 +231,9 @@ def test_csv_table_keeps_raw_numbers() -> None:
     text = grade.render_csv([_row()])
     lines = text.splitlines()
     assert not text.startswith("\ufeff"), "BOM 由写文件那一层加，不在文本里"
-    assert lines[0].startswith("item,score,cost_score,tier,whole_cost_tu,p95_cost_tu,tail_score")
+    assert lines[0].startswith("item,score,cost_score,tier,band,whole_cost_tu,p95_cost_tu,tail_score")
     # `score` 取两维最大，`cost_score` 留原始均摊分；没有方差信息时两者相同。
-    assert "minecraft:coal,2,2,1,3.05,,,0.61" in lines[1]
+    assert "minecraft:coal,2,2,1,,3.05,,,0.61" in lines[1]
 
 
 def test_csv_file_carries_utf8_bom(tmp_path: Path) -> None:
@@ -272,3 +272,22 @@ def test_gap_index_preserves_global_and_item_counts() -> None:
     assert row.uncovered_total == 7
     assert row.uncovered_own == 3
     assert row.confidence == "low"
+
+
+def test_row_of_derives_tier_and_band_from_tail_cost_when_scale_given() -> None:
+    """尾部把成本抬过维度门时，细档和分级都跟尾部成本走；没有锚点则留空。"""
+    from bingo_grading import units
+
+    scale = units.TierScale.from_gates(100.0, 1000.0)
+    kwargs = dict(
+        item="minecraft:x", cost=10.0, whole_cost=90.0, feasible=True,
+        route="make", route_label="", sources=4, uncovered={}, segments=4,
+        variance=600.0 ** 2,
+    )
+    row = grade.row_of(tier_scale=scale, **kwargs)
+    assert row.p95_cost_tu is not None and row.p95_cost_tu > 1000.0
+    # 均值 90 本来在 B，尾部 p95 把它抬进 S。
+    assert row.tier == scale.tier_of(row.p95_cost_tu)
+    assert row.band == "S"
+    without_scale = grade.row_of(**kwargs)
+    assert without_scale.tier is None and without_scale.band is None

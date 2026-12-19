@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass, field
 
 from .plan.solve import unreachable_without
+from .tiering import NETHER_ACCESS, THE_END_ACCESS
 from .units import SECONDS_PER_TU, score_bounds, score_of_cost
 
 EARTH = "earth"
@@ -36,9 +37,6 @@ DIM_COLOR = {EARTH: "#3aa757", NETHER: "#c0392b", END: "#c8b07a"}
 # 只能用 GBK 装得下的字符——Windows 控制台默认 cp936，`▒` / `⟵` 这类
 # 会直接抛 UnicodeEncodeError 把命令弄挂。实测 `█` `▓` `▄` 都安全。
 DIM_CHAR = {EARTH: "█", NETHER: "▓", END: "▄"}
-
-NETHER_ACCESS = "capability:nether_access"
-THE_END_ACCESS = "capability:the_end_access"
 
 # 要画成竖线的门槛：`(能力名, 图例标签, 线色)`。线色比柱色深，压得住背景。
 GATES = (

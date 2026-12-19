@@ -86,7 +86,7 @@ flowchart TB
         G["gamedata.py<br/>游戏数据唯一入口"]
         MF["mining_facts.py<br/>硬度 · 破坏秒数 · 工具前置"]
         CF["copper_facts.py<br/>自然氧化链"]
-        U["units.py<br/>TU · 时间档位 · 评分"]
+        U["units.py<br/>TU · 维度门档位 · 诊断分"]
         MC["datapack_canon 包<br/>共享语法层<br/>pack.loot · pack.recipe · pack.trade · pack.template · nbt · util"]
     end
 

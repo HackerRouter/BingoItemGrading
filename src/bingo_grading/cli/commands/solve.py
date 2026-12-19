@@ -21,6 +21,7 @@ from ...route_graph_ra.options import RunInfo
 from ...mining import MiningError, estimate_from_row
 from ... import grade as grade_module
 from ... import observe as observe_module
+from ... import tiering
 from ...sources import actions as source_actions
 from ...sources import actionsets
 from ...sources import graph as graph_module
@@ -41,9 +42,30 @@ PATH_LIST_CAP = 200
 
 
 
+def _default_tier_scale(pack: str) -> units.TierScale | None:
+    """从落盘全图求当前维度门锚点；没有落盘图时返回 `None`。"""
+    try:
+        graph = actionsets.read(actionsets.default_path(pack))
+    except (actionsets.ActionsFileMissing, actionsets.ActionsFileError, FileNotFoundError):
+        return None
+    return tiering.scale_for_graph(graph.actionset)
+
+
+def _plan_tier_scale(args: argparse.Namespace, actionset, solved, full_actionset=None):
+    scale = tiering.scale_from_curves(actionset, solved.curves)
+    if scale is not None:
+        return scale
+    if full_actionset is not None:
+        scale = tiering.scale_for_graph(full_actionset, solved)
+        if scale is not None:
+            return scale
+    return _default_tier_scale(args.pack_version)
+
+
 def cmd_mining(args: argparse.Namespace) -> int:
     """按群系求「挖到某方块」的 TU 代价。"""
     store = stats_store.load(stats_path(args.pack_version, args.stats))
+    tier_scale = _default_tier_scale(args.pack_version)
 
     rows = [
         row
@@ -79,7 +101,16 @@ def cmd_mining(args: argparse.Namespace) -> int:
             candidates.append({"biome": row.biome, "error": str(exc)})
             continue
         payload = estimate.as_dict()
-        payload["tier"] = None if estimate.cost_tu is None else _tier(estimate.cost_tu)
+        payload["tier"] = (
+            None
+            if estimate.cost_tu is None or tier_scale is None
+            else tier_scale.tier_of(estimate.cost_tu)
+        )
+        payload["band"] = (
+            None
+            if estimate.cost_tu is None or tier_scale is None
+            else tier_scale.band_of(estimate.cost_tu)
+        )
         payload["score"] = None if estimate.cost_tu is None else _score(estimate.cost_tu)
         if not args.expand:
             # 默认只给结论：最优段 + 假设。全部纵段要 --expand。
@@ -112,7 +143,7 @@ def cmd_mining(args: argparse.Namespace) -> int:
         output["candidates"] = [
             {
                 key: item[key]
-                for key in ("biome", "cost_tu", "tier", "score", "density_trusted", "sample_blocks")
+                for key in ("biome", "cost_tu", "tier", "band", "score", "density_trusted", "sample_blocks")
                 if key in item
             }
             for item in candidates
@@ -208,6 +239,12 @@ def _run_info(
     )
 
 
+def _tier_suffix(cost: float | None, tier_scale: units.TierScale | None) -> str:
+    if tier_scale is None or cost is None or cost <= 0:
+        return ""
+    return f" / 第 {tier_scale.tier_of(cost)} 档（{tier_scale.band_of(cost)} 级）"
+
+
 def _print_plan_summary(
     solved,
     built,
@@ -215,6 +252,7 @@ def _print_plan_summary(
     graph: list[str] | None,
     out_path: Path | None,
     whole=None,
+    tier_scale: units.TierScale | None = None,
 ) -> None:
     """`plan` 的终端摘要：结论 + 动作链摘要 + 产物路径。
 
@@ -227,7 +265,8 @@ def _print_plan_summary(
     if whole is not None and whole.cost is not None:
         head = (
             f"{plan.target}  {demand} → {whole.cost:.2f} TU"
-            f"（{units.score_from_cost(whole.cost)} 分 / 第 {units.tier_of(whole.cost)} 档）"
+            f"（{units.score_from_cost(whole.cost)} 分"
+            f"{_tier_suffix(whole.cost, tier_scale)}）"
         )
         note = (
             f"  口径  整次调用（不可分割动作按整次计）；"
@@ -237,7 +276,8 @@ def _print_plan_summary(
     elif plan.feasible:
         head = (
             f"{plan.target}  {demand} → {plan.cost:.2f} TU"
-            f"（{plan.score} 分 / 第 {plan.tier} 档）"
+            f"（{plan.score} 分"
+            f"{_tier_suffix(plan.cost, tier_scale)}）"
         )
         note = (
             f"  分项  local {plan.local_cost:.2f} + per_use {plan.per_use_cost:.2f}"
@@ -284,10 +324,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
     不再要求先在 `case/registry.py` 登记。`--index` 可指向另一份来源索引。
     """
     from_disk = bool(getattr(args, "actions", None))
+    full_actionset = None
     try:
         if from_disk:
             index = Path(args.index) if args.index else source_actions.default_index(args.pack_version)
             graph, _ = _graph_file(args, index)
+            full_actionset = graph.actionset
             actionset = graph.subgraph(args.item)
             built = ActionBundle(actionset.label, list(actionset.actions))
             built.extras["from_disk"] = True
@@ -311,6 +353,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     payload = solved.as_dict(detail=args.expand)
     payload["assumptions"] = built.assumptions
+    tier_scale = _plan_tier_scale(args, actionset, solved, full_actionset)
     # 路线与成本按**整次调用**口径重算：连续松弛允许「调用 0.54 次」，那是批量
     # 规划用的；单件规划里「跑一趟结构」要么进要么不进。与 `bg grade` 共用
     # `plan/whole.py` 的递归，两处不会对同一件事给出两个答案。
@@ -344,8 +387,16 @@ def cmd_plan(args: argparse.Namespace) -> int:
         if amortised is not None:
             payload["cost_tu"] = amortised
         payload["whole_cost_tu"] = round(choice.cost, 4)
-        payload["tier"] = units.tier_of(choice.cost)
+        if tier_scale is not None:
+            payload["tier"] = tier_scale.tier_of(choice.cost)
+            payload["band"] = tier_scale.band_of(choice.cost)
+        else:
+            payload["tier"] = None
+            payload["band"] = None
         payload["score"] = units.score_from_cost(choice.cost)
+        if isinstance(payload.get("plan"), dict):
+            payload["plan"]["tier"] = payload["tier"]
+            payload["plan"]["band"] = payload["band"]
         payload["feasible"] = True
         payload.pop("missing", None)
 
@@ -497,6 +548,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             graph=(payload.get("graph") or {}).get("out") or None,
             out_path=out_path,
             whole=choice if whole_ok else None,
+            tier_scale=tier_scale,
         )
         if payload.get("paths_text"):
             print()
@@ -509,8 +561,8 @@ def cmd_grade(args: argparse.Namespace) -> int:
     """一批物品的 Bingo 难度表。
 
     与 `plan` 的区别在输入形态：那个一次回答一件，
-    这个回答「一张卡整体有多难，哪几件的分数不可信」。
-    评分口径仍走 `bingo_grading.units.score_from_cost`，这里不另立一套。
+    这个回答「一张卡整体有多难，哪几件的档位不可信」。
+    定级走维度门锚定的 `tier` / `band`；`score` 只是诊断刻度。
     """
     if getattr(args, "all", False):
         return _grade_all(args)
@@ -599,6 +651,7 @@ def cmd_observe(args: argparse.Namespace) -> int:
         print_json({"error": str(exc)})
         return 1
     prices = observe_module.price_table(solved, args.count)
+    tier_scale = tiering.scale_for_graph(graph.actionset, solved)
     nodes = [
         observe_module.report_node(
             graph.actionset,
@@ -606,6 +659,7 @@ def cmd_observe(args: argparse.Namespace) -> int:
             item,
             demand=args.count,
             neighbours_of=observe_module.neighbours(prices, item, args.nearby),
+            tier_scale=tier_scale,
         )
         for item in wanted_items
     ]

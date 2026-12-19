@@ -7,13 +7,12 @@
 
 所以这里只做三件事，不引入任何新的成本口径：
 
-1. 对每个物品跑一遍既有的自动拼图与求解，取 `plan.cost` → `score`；
-2. 把「这条分数有多可信」显式写出来（缺口、来源条数、曲线段数）；
-3. 汇总成一张卡的总难度。
+1. 对每个物品跑一遍既有的自动拼图与求解，取整次成本 `whole_cost_tu`；
+2. 用当前动作图的维度入口成本解出 `units.TierScale`，给出细档 `tier` 与 SABCD `band`；
+3. 把「这条结果有多可信」显式写出来（缺口、来源条数、曲线段数），并汇总成一张卡的总体量。
 
-评分口径不在这里定义，沿用 `bingo_grading.units.score_from_cost`
-（`score = clamp(round(log2(cost / SCORE_FLOOR) × SCORE_STEP), 0, 30)`，
-每 1 分 = 成本 ×√2，零点 0.1 TU）。
+诊断用的 `score` 仍由 `bingo_grading.units.score_from_cost` 给出（0–30 连续刻度），
+不参与定级。
 
 ## 置信度是怎么判的
 
@@ -303,8 +302,9 @@ class DifficultyRow:
     """一件物品的难度评分，以及这个评分的可信度。"""
 
     item: str
-    # 最终分数：`max(成本分, 尾部分)`。两个维度并列输出，不合并成一个连续值。
+    # 诊断用的连续成本刻度：`max(cost_score, tail_score)`。
     score: int | None
+    # 细档（1 起）；图里解不出维度门锚点时为空。
     tier: int | None
     cost_tu: float | None
     whole_cost_tu: float | None
@@ -318,10 +318,11 @@ class DifficultyRow:
     # 尾部口径：`whole_cost_tu + TAIL_Z · sd`。`None` = 拿不到方差（所有来源都
     # 没标 `yield_cv`）或不可行；与 `whole_cost_tu` 同口径，两者可直接比。
     p95_cost_tu: float | None = None
-    # 两个维度的分数：`cost_score` 只看平均成本，`tail_score` 只看 p95。
-    # `score` 取两者最大值；这里留存原始值，否则看不出分数是被尾部抬上去的。
+    # 诊断用两维分数：`cost_score` 只看平均成本，`tail_score` 只看 p95。
     cost_score: int | None = None
     tail_score: int | None = None
+    # SABCD 分级；与细档同源。
+    band: str | None = None
     notes: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
@@ -329,9 +330,10 @@ class DifficultyRow:
             "item": self.item,
             "score": self.score,
             "tier": self.tier,
+            "band": self.band,
             # 引擎口径（连续松弛）：批量看用这个。
             "cost_tu": None if self.cost_tu is None else round(self.cost_tu, 4),
-            # 难度口径（整次调用）：`score` 就建在它上面。
+            # 难度口径（整次调用）：定级与诊断分都建在它上面。
             "whole_cost_tu": (
                 None if self.whole_cost_tu is None else round(self.whole_cost_tu, 4)
             ),
@@ -425,6 +427,7 @@ def row_of(
     segments: int,
     demand: float = 1.0,
     variance: float = 0.0,
+    tier_scale: units.TierScale | None = None,
 ) -> DifficultyRow:
     """把一次求解结果整理成一行难度。
 
@@ -435,6 +438,7 @@ def row_of(
     `variance` 是同一个方案的**成本方差**（由 `best_whole_cost` 同步累加）。
     它只用来算并列的 `p95_cost_tu` 与 `tail_score`，不影响两个维度各自的定义：
     `cost_score` 只看均值、`tail_score` 只看 p95，最终 `score = max(两者)`。
+    `tier_scale` 由调用方从当前动作图给出；尾部更大时 `tier` / `band` 按 p95 算。
     """
     gaps = uncovered if isinstance(uncovered, GapCounts) else GapCounts.of(uncovered)
     own = gaps.by_item.get(item, 0)
@@ -468,15 +472,21 @@ def row_of(
         if cost_score is None
         else max(cost_score, cost_score if tail_score is None else tail_score)
     )
-    # `tier` 跟分数同源：分数是按哪个成本抬上去的，档位就按哪个成本算。
-    # 两个刻度不同（`TIER_BOUNDS` vs `SCORE_FLOOR/STEP`），不能各自取 max 混搭。
+    # `tier` 跟难度成本同源：尾部把成本抬上去时，档位按 p95 算。
+    # 细档与 SABCD 由调用方从当前动作图解出的维度门锚点决定。
     tier_cost = whole_cost
     if tail_score is not None and cost_score is not None and tail_score > cost_score:
         tier_cost = p95
+    tier = None
+    band = None
+    if tier_scale is not None and tier_cost is not None and tier_cost > 0:
+        tier = tier_scale.tier_of(tier_cost)
+        band = tier_scale.band_of_tier(tier)
     return DifficultyRow(
         item=item,
         score=final_score,
-        tier=None if tier_cost is None else units.tier_of(tier_cost),
+        tier=tier,
+        band=band,
         cost_tu=None if not feasible or cost is None else cost,
         whole_cost_tu=None if not feasible or whole_cost is None else whole_cost,
         route=route,
@@ -527,6 +537,7 @@ def render_table(rows: list[DifficultyRow]) -> str:
         "物品",
         "分数",
         "档",
+        "分级",
         "整次 TU",
         "尾部 TU",
         "均摊 TU",
@@ -538,6 +549,7 @@ def render_table(rows: list[DifficultyRow]) -> str:
             row.item,
             "-" if row.score is None else str(row.score),
             "-" if row.tier is None else str(row.tier),
+            "-" if row.band is None else row.band,
             "-" if row.whole_cost_tu is None else f"{row.whole_cost_tu:.2f}",
             "-" if row.p95_cost_tu is None else f"{row.p95_cost_tu:.2f}",
             "-" if row.cost_tu is None else f"{row.cost_tu:.2f}",
@@ -568,8 +580,8 @@ def render_markdown(rows: list[DifficultyRow]) -> str:
     `route_label` 里的配方路径很长，截在第一个「（」之前。
     """
     lines = [
-        "| 物品 | 分数 | 档 | 整次 TU | 尾部 TU | 均摊 TU | 可信度 | 主要路线 | 说明 |",
-        "|---|---:|---:|---:|---:|---:|---|---|---|",
+        "| 物品 | 分数 | 档 | 分级 | 整次 TU | 尾部 TU | 均摊 TU | 可信度 | 主要路线 | 说明 |",
+        "|---|---:|---:|---:|---:|---:|---:|---|---|---|",
     ]
     for row in rows:
         # 去掉「（…参数…）」尾巴，并把多余空白压成一个空格。
@@ -581,6 +593,7 @@ def render_markdown(rows: list[DifficultyRow]) -> str:
                     row.item,
                     "-" if row.score is None else str(row.score),
                     "-" if row.tier is None else str(row.tier),
+                    "-" if row.band is None else row.band,
                     "-" if row.whole_cost_tu is None else f"{row.whole_cost_tu:.2f}",
                     "-" if row.p95_cost_tu is None else f"{row.p95_cost_tu:.2f}",
                     "-" if row.cost_tu is None else f"{row.cost_tu:.2f}",
@@ -608,6 +621,7 @@ def render_csv(rows: list[DifficultyRow]) -> str:
             "score",
             "cost_score",
             "tier",
+            "band",
             "whole_cost_tu",
             "p95_cost_tu",
             "tail_score",
@@ -627,6 +641,7 @@ def render_csv(rows: list[DifficultyRow]) -> str:
                 "" if row.score is None else row.score,
                 "" if row.cost_score is None else row.cost_score,
                 "" if row.tier is None else row.tier,
+                "" if row.band is None else row.band,
                 "" if row.whole_cost_tu is None else round(row.whole_cost_tu, 4),
                 "" if row.p95_cost_tu is None else round(row.p95_cost_tu, 4),
                 "" if row.tail_score is None else row.tail_score,

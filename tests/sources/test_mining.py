@@ -353,7 +353,10 @@ def test_all_block_types_have_positive_seconds() -> None:
 
 def test_cli_scoring_helpers_resolve_units() -> None:
     """`bg mining` 经 `cli.common._tier` / `_score` 取档位与分数，导入路径写错会直接 ImportError。"""
+    from bingo_grading import units
     from bingo_grading.cli import common
 
-    assert isinstance(common._tier(122.884), int)
+    scale = units.TierScale.from_gates(100.0, 1000.0)
+    assert isinstance(common._tier(122.884, scale), int)
+    assert common._tier(122.884) is None
     assert isinstance(common._score(122.884), int)

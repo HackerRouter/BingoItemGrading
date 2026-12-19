@@ -205,6 +205,7 @@ def report_node(
     *,
     demand: float = 1.0,
     neighbours_of: list[dict] | None = None,
+    tier_scale: units.TierScale | None = None,
 ) -> dict:
     """一个节点在模型里的现状。"""
     curve = solved.curve_of(item)
@@ -214,12 +215,28 @@ def report_node(
         total = math.inf
     feasible = bool(curve) and math.isfinite(total)
     head = curve.head
+    tier_cost = total if feasible else None
+    if feasible:
+        from bingo_grading.plan.whole import whole_choice
+
+        whole = whole_choice(actionset, solved.curves, item, demand).cost
+        if whole is not None and math.isfinite(whole) and whole > 0:
+            tier_cost = whole
     node = {
         "item": item,
         "feasible": feasible,
         "cost_tu": None if not feasible else round(total, 4),
         "score": None if not feasible else units.score_from_cost(total),
-        "tier": None if not feasible else units.tier_of(total),
+        "tier": (
+            None
+            if tier_cost is None or tier_scale is None
+            else tier_scale.tier_of(tier_cost)
+        ),
+        "band": (
+            None
+            if tier_cost is None or tier_scale is None
+            else tier_scale.band_of(tier_cost)
+        ),
         "demand": demand,
         "segments": len(curve.segments),
         "head": None if head is None else _segment_dict(actionset, solved, head, detail=True),
