@@ -100,10 +100,12 @@ class _Source:
                 need * (seg.unit_cost * seg.cv) ** 2, (),
             )
         calls = need / self.effective
+        if not math.isfinite(calls):
+            return None
         if self.discrete:
             calls = float(max(1, math.ceil(calls - _EPS)))
         own = self.overhead + self.action.cost * calls
-        if own > cap:
+        if own > cap or not math.isfinite(own):
             return None
         cv = self.action.yield_cv if item == self.action.item else 0.0
         return _Offer(
@@ -151,6 +153,11 @@ class _Price:
     cost: float
     depth: int
     offer: _Offer
+    child_bans: tuple[frozenset[str], ...] = ()
+
+
+_EMPTY_BAN: frozenset[str] = frozenset()
+_GAIN_EPS = 1e-12
 
 
 class _Search:
@@ -172,8 +179,13 @@ class _Search:
         self.unit: dict[str, float] = {}
         self.upper: dict[str, tuple[float, float]] = {}
         self.flat: dict[str, float] = {}
+        self.div_amp_scc: dict[str, int] = {}
+        self.zero_expand_scc: dict[str, int] = {}
+        self._next_scc = 0
         self.exact: dict[_State, _Price] = {}
+        self.scoped_exact: dict[tuple[_State, frozenset[str]], _Price] = {}
         self.trees: dict[_State, WholeChoice] = {}
+        self.scoped_trees: dict[tuple[_State, frozenset[str]], WholeChoice] = {}
         self.refined: dict[_State, WholeChoice] = {}
         self.options: dict[_State, tuple[float, tuple[WholeChoice, ...]]] = {}
 
@@ -198,17 +210,153 @@ class _Search:
             ))
         return tuple(sorted(result, key=lambda src: src.segment.action_id))
 
+    def _mark_divisible_amplifying_sccs(self, items: set[str]) -> None:
+        """检测会引发无限展开或非法极限的 per_use 环分量。
+
+        1. 纯可分割 per_use 子图：增益环（Π qty/effective < 1，等价于对数图负环）
+           或任意零成本环（防止浮点舍入漂移或零成本膨胀）。
+        2. 全部零成本 per_use 子图（含离散边）：膨胀环（Π qty/effective > 1），
+           防止需求沿零成本混合/离散环倍增至 inf。
+        """
+        div_adj: dict[str, list[tuple[str, float, bool]]] = {name: [] for name in items}
+        zero_adj: dict[str, list[tuple[str, float]]] = {name: [] for name in items}
+        for name in items:
+            for src in self.sources[name]:
+                if src.action is None:
+                    continue
+                zero_cost = src.overhead == 0.0 and src.action.cost == 0.0
+                for req in src.requires:
+                    if req.mode != MODE_PER_USE or req.item not in items or req.qty <= 0:
+                        continue
+                    log_ratio = math.log(req.qty / src.effective)
+                    if not src.discrete:
+                        div_adj[name].append((req.item, log_ratio, zero_cost))
+                    if zero_cost:
+                        zero_adj[name].append((req.item, -log_ratio))
+
+        def tarjan(graph: dict[str, list]) -> list[list[str]]:
+            index_of: dict[str, int] = {}
+            lowlink: dict[str, int] = {}
+            on_stack: set[str] = set()
+            tarjan_stack: list[str] = []
+            comps: list[list[str]] = []
+            next_index = 0
+            for start in items:
+                if start in index_of:
+                    continue
+                call_stack: list[tuple[str, int]] = [(start, 0)]
+                index_of[start] = lowlink[start] = next_index
+                next_index += 1
+                tarjan_stack.append(start)
+                on_stack.add(start)
+                while call_stack:
+                    u, pos = call_stack[-1]
+                    neighbors = graph[u]
+                    if pos < len(neighbors):
+                        call_stack[-1] = (u, pos + 1)
+                        v = neighbors[pos][0]
+                        if v not in index_of:
+                            index_of[v] = lowlink[v] = next_index
+                            next_index += 1
+                            tarjan_stack.append(v)
+                            on_stack.add(v)
+                            call_stack.append((v, 0))
+                        elif v in on_stack:
+                            if index_of[v] < lowlink[u]:
+                                lowlink[u] = index_of[v]
+                    else:
+                        call_stack.pop()
+                        if call_stack:
+                            parent = call_stack[-1][0]
+                            if lowlink[u] < lowlink[parent]:
+                                lowlink[parent] = lowlink[u]
+                        if lowlink[u] == index_of[u]:
+                            comp: list[str] = []
+                            while True:
+                                w = tarjan_stack.pop()
+                                on_stack.remove(w)
+                                comp.append(w)
+                                if w == u:
+                                    break
+                            comps.append(comp)
+            return comps
+
+        def has_negative_cycle(nodes: list[str], edges: list[tuple[str, str, float]]) -> bool:
+            if not edges:
+                return False
+            dist = dict.fromkeys(nodes, 0.0)
+            limit = len(nodes)
+            for step in range(limit):
+                changed = False
+                for u, v, w in edges:
+                    cand = dist[u] + w
+                    if cand < dist[v] - _GAIN_EPS:
+                        if step == limit - 1:
+                            return True
+                        dist[v] = cand
+                        changed = True
+                if not changed:
+                    return False
+            return False
+
+        def has_any_cycle(nodes: list[str], edges: list[tuple[str, str]]) -> bool:
+            if not edges:
+                return False
+            indeg = dict.fromkeys(nodes, 0)
+            out: dict[str, list[str]] = {u: [] for u in nodes}
+            for u, v in edges:
+                if u == v:
+                    return True
+                out[u].append(v)
+                indeg[v] += 1
+            q = deque(u for u, d in indeg.items() if d == 0)
+            visited = 0
+            while q:
+                u = q.popleft()
+                visited += 1
+                for v in out[u]:
+                    indeg[v] -= 1
+                    if indeg[v] == 0:
+                        q.append(v)
+            return visited < len(nodes)
+
+        for comp in tarjan(div_adj):
+            comp_set = set(comp)
+            edges = [
+                (u, v, w, z) for u in comp for v, w, z in div_adj[u] if v in comp_set
+            ]
+            if not edges:
+                continue
+            amp = has_negative_cycle(comp, [(u, v, w) for u, v, w, _ in edges])
+            zero_cycle = (
+                not amp
+                and has_any_cycle(comp, [(u, v) for u, v, _, z in edges if z])
+            )
+            if amp or zero_cycle:
+                scc_id = self._next_scc
+                self._next_scc += 1
+                for u in comp:
+                    self.div_amp_scc[u] = scc_id
+
+        for comp in tarjan(zero_adj):
+            comp_set = set(comp)
+            z_edges = [
+                (u, v, nw) for u in comp for v, nw in zero_adj[u] if v in comp_set
+            ]
+            if z_edges and has_negative_cycle(comp, z_edges):
+                scc_id = self._next_scc
+                self._next_scc += 1
+                for u in comp:
+                    self.zero_expand_scc[u] = scc_id
+
     def prepare(self, item: str) -> dict[str, set[str]]:
         """增量计算可达物品的单价下界、固定下界和一条可行路线的成本上界。
 
-        base 忽略可分割动作的自身时间，离散动作至少一次。unit 忽略固定开销、
-        once 与取整。后者有小于 1 的系数（如 1 根木头出 4 块木板），不能按
-        单价出堆一次就定价。每次降低都重新通知上游，直到每条规则都满足下界。
+        upper 与 flat 用 Knuth 单遍最短推导计算：每个物品至多按已有有限前置定界一次，
+        保证 upper/flat 始终对应真实的有限无环树，不会被可分割增益环压成非法极限。
 
-        upper 保存一棵有限树的线性上界 (固定, 每件)。离散动作的调用次数
-        最多为 1 + 需求 / 产出，多留一次即可。任意可行树都能用于剪枝，
-        这里用一件时上界较小的那棵。另存一份不随用量增长的上界 flat，
-        以处理边际成本为零的来源。没有出口的环始终保留无穷大。
+        base 忽略可分割动作的自身时间，离散动作至少一次；unit 忽略固定开销、
+        once 与取整。两者只作剪枝下界，可用队列松弛并在超过更新上限后安全退回 0。
         """
         if item in self.sources:
             return {}
@@ -229,6 +377,130 @@ class _Search:
                     if req.item not in self.sources or req.item in users:
                         users.setdefault(req.item, set()).add(name)
 
+        # 阶段 1：Knuth 单遍计算有限无环树的线性上界 upper。
+        new_items = set(users)
+        upper_rules: list[tuple[str, _Source]] = []
+        upper_wait: dict[str, list[int]] = {}
+        upper_missing: list[int] = []
+        ready_upper: list[tuple[float, str, tuple[float, float]]] = []
+
+        def eval_upper(name: str, src: _Source) -> tuple[float, float]:
+            if src.action is None:
+                return (src.segment.fixed_cost, src.segment.unit_cost)
+            entry, marginal = src.overhead, src.action.cost
+            for req in src.requires:
+                fee, rate = self.upper[req.item]
+                entry += fee
+                if req.mode == MODE_PER_USE:
+                    marginal += rate * req.qty
+                else:
+                    entry += rate * req.qty
+            if src.discrete:
+                entry += marginal
+            return (entry, marginal / src.effective)
+
+        for name in new_items:
+            for src in self.sources[name]:
+                if src.action is None:
+                    high = (src.segment.fixed_cost, src.segment.unit_cost)
+                    heapq.heappush(ready_upper, (high[0] + high[1], name, high))
+                    continue
+                deps = {req.item for req in src.requires}
+                if any(
+                    dep not in new_items and not math.isfinite(sum(self.upper[dep]))
+                    for dep in deps
+                ):
+                    continue
+                pending_deps = [dep for dep in deps if dep in new_items]
+                if not pending_deps:
+                    high = eval_upper(name, src)
+                    heapq.heappush(ready_upper, (high[0] + high[1], name, high))
+                else:
+                    idx = len(upper_rules)
+                    upper_rules.append((name, src))
+                    upper_missing.append(len(pending_deps))
+                    for dep in pending_deps:
+                        upper_wait.setdefault(dep, []).append(idx)
+
+        finalized_upper: set[str] = set()
+        while ready_upper:
+            _, name, high = heapq.heappop(ready_upper)
+            if name in finalized_upper:
+                continue
+            finalized_upper.add(name)
+            self.upper[name] = high
+            for idx in upper_wait.get(name, ()):
+                upper_missing[idx] -= 1
+                if not upper_missing[idx]:
+                    parent, src = upper_rules[idx]
+                    if parent not in finalized_upper:
+                        cand = eval_upper(parent, src)
+                        heapq.heappush(ready_upper, (cand[0] + cand[1], parent, cand))
+
+        # 阶段 1b：Knuth 单遍计算不随用量增长的有限树上界 flat。
+        flat_rules: list[tuple[str, _Source]] = []
+        flat_wait: dict[str, list[int]] = {}
+        flat_missing: list[int] = []
+        ready_flat: list[tuple[float, str]] = []
+
+        def eval_flat(src: _Source) -> float:
+            if src.action is None:
+                return src.segment.fixed_cost
+            constant = src.overhead
+            for req in src.requires:
+                if req.mode == MODE_PER_USE:
+                    constant += self.flat[req.item]
+                else:
+                    fee, rate = self.upper[req.item]
+                    constant += min(self.flat[req.item], fee + rate * req.qty)
+            return constant
+
+        for name in finalized_upper:
+            for src in self.sources[name]:
+                if src.action is None:
+                    if src.segment.unit_cost == 0:
+                        heapq.heappush(ready_flat, (src.segment.fixed_cost, name))
+                    continue
+                if src.action.cost != 0:
+                    continue
+                per_use_deps = {
+                    req.item for req in src.requires if req.mode == MODE_PER_USE
+                }
+                once_deps = {
+                    req.item for req in src.requires if req.mode != MODE_PER_USE
+                }
+                if any(not math.isfinite(sum(self.upper[dep])) for dep in once_deps):
+                    continue
+                if any(
+                    dep not in new_items and not math.isfinite(self.flat[dep])
+                    for dep in per_use_deps
+                ):
+                    continue
+                pending_deps = [dep for dep in per_use_deps if dep in new_items]
+                if not pending_deps:
+                    heapq.heappush(ready_flat, (eval_flat(src), name))
+                else:
+                    idx = len(flat_rules)
+                    flat_rules.append((name, src))
+                    flat_missing.append(len(pending_deps))
+                    for dep in pending_deps:
+                        flat_wait.setdefault(dep, []).append(idx)
+
+        finalized_flat: set[str] = set()
+        while ready_flat:
+            cost_val, name = heapq.heappop(ready_flat)
+            if name in finalized_flat:
+                continue
+            finalized_flat.add(name)
+            self.flat[name] = cost_val
+            for idx in flat_wait.get(name, ()):
+                flat_missing[idx] -= 1
+                if not flat_missing[idx]:
+                    parent, src = flat_rules[idx]
+                    if parent not in finalized_flat:
+                        heapq.heappush(ready_flat, (eval_flat(src), parent))
+
+        # 阶段 2：队列松弛计算安全下界 base 与 unit。
         pending = deque(users)
         queued = set(users)
         changes = dict.fromkeys(users, 0)
@@ -236,59 +508,73 @@ class _Search:
             name = pending.popleft()
             queued.remove(name)
             base, unit = self.base[name], self.unit[name]
-            high, flat = self.upper[name], self.flat[name]
             for src in self.sources[name]:
                 if src.action is None:
-                    if src.segment.fixed_cost + src.segment.unit_cost < sum(high):
-                        high = (src.segment.fixed_cost, src.segment.unit_cost)
-                    if src.segment.unit_cost == 0:
-                        flat = min(flat, src.segment.fixed_cost)
                     base = min(base, src.segment.fixed_cost)
                     unit = min(unit, src.segment.unit_cost)
                     continue
                 fixed = src.overhead + (src.action.cost if src.discrete else 0.0)
                 linear = src.action.cost
-                entry, marginal = src.overhead, src.action.cost
-                constant = src.overhead if src.action.cost == 0 else math.inf
                 for req in src.requires:
                     fixed += self.base[req.item]
-                    fee, rate = self.upper[req.item]
-                    entry += fee
                     if req.mode == MODE_PER_USE:
-                        constant += self.flat[req.item]
-                        marginal += rate * req.qty
                         linear += self.unit[req.item] * req.qty
-                    else:
-                        constant += min(self.flat[req.item], fee + rate * req.qty)
-                        entry += rate * req.qty
                 if src.discrete:
-                    entry += marginal
                     # 调用次数采用 ceil(calls - ε)，线性下界也留出同一容差。
                     linear *= 1 - _EPS
-                rate = marginal / src.effective
-                if entry + rate < sum(high) and (
-                    not math.isfinite(sum(high)) or changes[name] < _MAX_BOUND_UPDATES
-                ):
-                    high = (entry, rate)
-                flat = min(flat, constant)
                 base = min(base, fixed)
                 unit = min(unit, linear / src.effective)
-            if (base, unit, high, flat) == (
-                self.base[name], self.unit[name], self.upper[name], self.flat[name]
-            ):
+            if (base, unit) == (self.base[name], self.unit[name]):
                 continue
             # 折算比例小于 1 的环可能只渐近收敛。限制的是界的优化次数，
-            # 保留已有可行上界、把单价下界降为零依然安全，不截断决策树。
+            # 把单价下界降为零依然安全，不截断决策树。
             changes[name] += 1
             if changes[name] >= _MAX_BOUND_UPDATES:
                 unit = 0.0
             self.base[name], self.unit[name] = base, unit
-            self.upper[name], self.flat[name] = high, flat
             for parent in users[name]:
                 if parent not in queued:
                     pending.append(parent)
                     queued.add(parent)
+
+        # 阶段 3：标记纯可分割增益环所在的强连通分量。
+        self._mark_divisible_amplifying_sccs(new_items)
         return users  # 本次新建的子图中，前置物品到使用方的反向边。
+
+    def _child_ban(
+        self,
+        item: str,
+        src: _Source,
+        child_item: str,
+        once: bool,
+        banned: frozenset[str],
+    ) -> frozenset[str] | None:
+        """返回前置子状态应携带的环禁用集合；若闭合禁止环则返回 None。"""
+        if once or src.action is None:
+            return _EMPTY_BAN
+        track = False
+        if not src.discrete:
+            scc = self.div_amp_scc.get(item)
+            if scc is not None and self.div_amp_scc.get(child_item) == scc:
+                track = True
+        if not track and src.overhead == 0.0 and src.action.cost == 0.0:
+            zscc = self.zero_expand_scc.get(item)
+            if zscc is not None and self.zero_expand_scc.get(child_item) == zscc:
+                track = True
+        if not track:
+            return _EMPTY_BAN
+        if child_item == item or child_item in banned:
+            return None
+        return banned | {item}
+
+    def _get_exact(self, state: _State, banned: frozenset[str]) -> _Price | None:
+        return self.scoped_exact.get((state, banned)) if banned else self.exact.get(state)
+
+    def _set_exact(self, state: _State, banned: frozenset[str], price: _Price) -> None:
+        if banned:
+            self.scoped_exact[(state, banned)] = price
+        else:
+            self.exact[state] = price
 
     def low(self, key: _State) -> float:
         hit = self.exact.get(key)
@@ -297,16 +583,17 @@ class _Search:
         name, need = key
         return max(self.base[name], self.unit[name] * need)
 
-    def price(self, root: _State) -> _Price | None:
+    def price(self, root: _State, banned: frozenset[str] = _EMPTY_BAN) -> _Price | None:
         """求不去重时最便宜的有限树。只缓存已证实的价格，与调用者路径无关。"""
-        if root in self.exact:
-            return self.exact[root]
+        hit = self._get_exact(root, banned)
+        if hit is not None:
+            return hit
         if not math.isfinite(self.base[root[0]]):
             return None
-        self._expand(root)
-        return self.exact[root]
+        self._expand(root, banned)
+        return self._get_exact(root, banned)
 
-    def _expand(self, root: _State) -> None:
+    def _expand(self, root: _State, root_banned: frozenset[str] = _EMPTY_BAN) -> None:
         """先按剩余预算展开，再自底向上定价（Knuth 最短推导）。
 
         子节点预算 = 父预算 − 动作自付 − 其余前置下界，沿边不增。最大堆
@@ -314,31 +601,41 @@ class _Search:
         覆盖最便宜的树。所有前置已定价且总价在预算内，才允许候选入队。
         前置价格不高于父节点，同价时前置更浅，故首次出队即可安全缓存。
         """
-        caps: dict[_State, float] = {}
-        rules: list[tuple[_State, _Offer]] = []
-        users: dict[_State, list[int]] = {}
+        Node = tuple[_State, frozenset[str]]
+        root_node: Node = (root, root_banned)
+        caps: dict[Node, float] = {}
+        rules: list[tuple[Node, _Offer, tuple[frozenset[str], ...]]] = []
+        users: dict[Node, list[int]] = {}
         missing: list[int] = []
         ready: list[tuple[float, int, str, int]] = []
 
         def enqueue(index: int) -> None:
-            state, offer = rules[index]
+            node, offer, bans = rules[index]
             depth = 0
-            cost = offer.own + sum(self.exact[k].cost for k, _ in offer.inputs)
-            for key, _ in offer.inputs:
-                child = self.exact[key]
+            cost = offer.own
+            for idx, (key, _) in enumerate(offer.inputs):
+                cban = bans[idx] if bans else _EMPTY_BAN
+                child = self._get_exact(key, cban)
+                assert child is not None
+                cost += child.cost
                 depth = max(depth, child.depth + 1)
-            if cost <= caps[state]:
+            if cost <= caps[node]:
                 # 子树深度优先于同价动作名，零成本环不可能抢在出口之前定价。
                 heapq.heappush(ready, (cost, depth, offer.source.segment.action_id, index))
 
-        stack = [(-math.inf, root)]
+        stack: list[tuple[float, Node]] = [(-math.inf, root_node)]
         while stack:
-            negative, state = heapq.heappop(stack)
-            if state in caps:
+            negative, node = heapq.heappop(stack)
+            if node in caps:
                 continue
-            fixed, rate = self.upper[state[0]]
-            upper = min(fixed + rate * state[1], self.flat[state[0]])
-            cap = caps[state] = min(-negative, upper * (1 + _EPS) + _EPS)
+            state, banned = node
+            if banned:
+                # 带禁用集时不能用无禁用上界收紧预算，避免剪掉绕环的合法替代路线。
+                cap = caps[node] = -negative
+            else:
+                fixed, rate = self.upper[state[0]]
+                upper = min(fixed + rate * state[1], self.flat[state[0]])
+                cap = caps[node] = min(-negative, upper * (1 + _EPS) + _EPS)
             # 叶子不需要任何前置，等价时深度最小。特别地，免费叶子让
             # 同价的放大环（如 A → 2B → 4A）无需展开更多件数。
             offers = [
@@ -347,41 +644,106 @@ class _Search:
             ]
             leaf = min((o.own for o in offers if not o.inputs), default=math.inf)
             for offer in offers:
+                child_bans: list[frozenset[str]] = []
+                cyclic = False
+                has_ban = False
+                for (child_item, _), once in offer.inputs:
+                    cban = self._child_ban(state[0], offer.source, child_item, once, banned)
+                    if cban is None:
+                        cyclic = True
+                        break
+                    if cban:
+                        has_ban = True
+                    child_bans.append(cban)
+                if cyclic:
+                    continue
                 bounds = [self.low(k) for k, _ in offer.inputs]
                 total = offer.own + sum(bounds)
                 if total > cap or (offer.inputs and total >= leaf):
                     continue
+                bans_tuple = tuple(child_bans) if has_ban else ()
                 index = len(rules)
-                rules.append((state, offer))
+                rules.append((node, offer, bans_tuple))
                 missing.append(0)
-                for (key, _), bound in zip(offer.inputs, bounds):
-                    if key in self.exact:
+                for idx, ((key, _), bound) in enumerate(zip(offer.inputs, bounds)):
+                    cban = bans_tuple[idx] if bans_tuple else _EMPTY_BAN
+                    if self._get_exact(key, cban) is not None:
                         continue
-                    users.setdefault(key, []).append(index)
+                    child_node: Node = (key, cban)
+                    users.setdefault(child_node, []).append(index)
                     missing[index] += 1
-                    if key not in caps:
-                        child_cap = min(cap, cap - total + bound + _EPS * (1 + cap))
-                        heapq.heappush(stack, (-child_cap, key))
+                    if child_node not in caps:
+                        child_cap = (
+                            math.inf
+                            if not math.isfinite(cap)
+                            else min(cap, cap - total + bound + _EPS * (1 + cap))
+                        )
+                        heapq.heappush(stack, (-child_cap, child_node))
                 if not missing[index]:
                     enqueue(index)
 
         while ready:
             cost, depth, _, index = heapq.heappop(ready)
-            state, offer = rules[index]
-            if state in self.exact:
+            node, offer, bans_tuple = rules[index]
+            state, banned = node
+            if self._get_exact(state, banned) is not None:
                 continue
-            self.exact[state] = _Price(cost, depth, offer)
-            if state == root:
+            self._set_exact(state, banned, _Price(cost, depth, offer, bans_tuple))
+            if node == root_node:
                 return
-            for user in users.get(state, ()):
+            for user in users.get(node, ()):
                 missing[user] -= 1
-                if not missing[user] and rules[user][0] not in self.exact:
+                parent_node = rules[user][0]
+                if not missing[user] and self._get_exact(parent_node[0], parent_node[1]) is None:
                     enqueue(user)
 
-    def raw(self, state: _State) -> WholeChoice:
-        if state not in self.trees:
-            self.trees[state] = self.exact[state].offer.tree(state, self.raw)
-        return self.trees[state]
+    def raw(self, state: _State, banned: frozenset[str] = _EMPTY_BAN) -> WholeChoice:
+        def get_tree(st: _State, ban: frozenset[str]) -> WholeChoice | None:
+            return self.scoped_trees.get((st, ban)) if ban else self.trees.get(st)
+
+        hit = get_tree(state, banned)
+        if hit is not None:
+            return hit
+        stack: list[tuple[_State, frozenset[str], bool]] = [(state, banned, False)]
+        while stack:
+            st, ban, ready = stack.pop()
+            if get_tree(st, ban) is not None:
+                continue
+            price = self._get_exact(st, ban)
+            assert price is not None
+            offer = price.offer
+            bans = price.child_bans
+            if not ready:
+                stack.append((st, ban, True))
+                for idx, (child_state, _) in enumerate(offer.inputs):
+                    cban = bans[idx] if bans else _EMPTY_BAN
+                    if get_tree(child_state, cban) is None:
+                        stack.append((child_state, cban, False))
+                continue
+            children = []
+            for idx, (child_state, once) in enumerate(offer.inputs):
+                cban = bans[idx] if bans else _EMPTY_BAN
+                child = get_tree(child_state, cban)
+                assert child is not None
+                children.append(child._as_once if once else child)
+            children_tuple = tuple(children)
+            node = WholeChoice(
+                item=st[0], need=st[1],
+                cost=offer.own + sum(c.cost for c in children_tuple),
+                variance=offer.variance + sum(c.variance for c in children_tuple),
+                action_id=offer.source.segment.action_id,
+                label=offer.source.segment.label,
+                source=offer.source.action.source if offer.source.action else "",
+                calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
+                children=children_tuple, tree=True,
+            )
+            if ban:
+                self.scoped_trees[(st, ban)] = node
+            else:
+                self.trees[st] = node
+        built = get_tree(state, banned)
+        assert built is not None
+        return built
 
     def floor(self, offer: _Offer) -> float:
         # once 在兄弟分支中可能免费。这里只加消耗品的线性下界，
@@ -403,9 +765,35 @@ class _Search:
                     continue
                 if self.floor(offer) > cap + _EPS * (1 + cap):
                     continue
-                if any(self.price(key) is None for key, _ in offer.inputs):
+                child_bans: list[frozenset[str]] = []
+                cyclic = False
+                for (child_item, _), once in offer.inputs:
+                    cban = self._child_ban(state[0], src, child_item, once, _EMPTY_BAN)
+                    if cban is None:
+                        cyclic = True
+                        break
+                    child_bans.append(cban)
+                if cyclic:
                     continue
-                tree = offer.tree(state, self.raw)
+                if any(
+                    self.price(key, cban) is None
+                    for (key, _), cban in zip(offer.inputs, child_bans)
+                ):
+                    continue
+                children = tuple(
+                    self.raw(key, cban)._as_once if once else self.raw(key, cban)
+                    for (key, once), cban in zip(offer.inputs, child_bans)
+                )
+                tree = WholeChoice(
+                    item=state[0], need=state[1],
+                    cost=offer.own + sum(c.cost for c in children),
+                    variance=offer.variance + sum(c.variance for c in children),
+                    action_id=offer.source.segment.action_id,
+                    label=offer.source.segment.label,
+                    source=offer.source.action.source if offer.source.action else "",
+                    calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
+                    children=children, tree=True,
+                )
                 if not any(_contains(child, state) for child in tree.children):
                     choices.append(tree)
             self.options[state] = cached = cap, tuple(choices)
@@ -419,8 +807,9 @@ class _Search:
             yield from self.refinements(state, cap)
 
     def refinements(self, state: _State, cap: float) -> Iterator[WholeChoice]:
-        offer = self.exact[state].offer
-        if not offer.inputs:
+        price = self.exact[state]
+        offer = price.offer
+        if not offer.inputs or price.child_bans:
             return
 
         # 只沿已确定的原始树递归，备选来源互相依赖也不会无限递归。
@@ -432,6 +821,30 @@ class _Search:
             for key in materials:
                 for alt in self.alternatives(key, cap):
                     yield offer.tree(state, lambda k: alt if k == key else self.raw(k))
+
+    def _prime_refined(self, root: _State) -> None:
+        """按原始最优树自底向上迭代填充 refined，避免深链在 choose/refinements 间递归爆栈。"""
+        stack: list[tuple[_State, bool]] = [(root, False)]
+        queued: set[_State] = set()
+        while stack:
+            st, ready = stack.pop()
+            if st in self.refined:
+                continue
+            price = self.exact.get(st)
+            if price is None:
+                continue
+            if not ready:
+                if st in queued:
+                    continue
+                queued.add(st)
+                if st != root:
+                    stack.append((st, True))
+                if not price.child_bans:
+                    for key, _ in reversed(price.offer.inputs):
+                        if key not in self.refined and key not in queued:
+                            stack.append((key, False))
+                continue
+            self.choose(st)
 
     def choose(
         self, state: _State, exclude: frozenset[str] = frozenset(), *, refine: bool = True,
@@ -447,6 +860,8 @@ class _Search:
             return WholeChoice(item, need, None, blocked="missing")
         if not refine and not exclude:
             return self.raw(state)
+        if refine:
+            self._prime_refined(state)
 
         best = None
         best_cost = math.inf
@@ -472,19 +887,38 @@ def _paid_cost(node: WholeChoice, paid: set[str]) -> float:
     """只给完整候选树比价。沿用 dedupe_once_costs 的前序扣费及求和顺序，
     只有胜出的路线才需要构造带 already_paid 和方差的展示树。
     """
-    if node.once:
-        if node.item in paid:
-            return 0.0
-        paid.add(node.item)
-    if not node.children:
-        return node.own_cost
-    return node.own_cost + sum(_paid_cost(child, paid) for child in node.children)
+    stack: list[tuple[WholeChoice, bool]] = [(node, False)]
+    values: list[float] = []
+    while stack:
+        cur, ready = stack.pop()
+        if ready:
+            count = len(cur.children)
+            total = cur.own_cost + sum(values[-count:])
+            del values[-count:]
+            values.append(total)
+            continue
+        if cur.once:
+            if cur.item in paid:
+                values.append(0.0)
+                continue
+            paid.add(cur.item)
+        if not cur.children:
+            values.append(cur.own_cost)
+            continue
+        stack.append((cur, True))
+        for child in reversed(cur.children):
+            stack.append((child, False))
+    return values[0]
 
 
 def _contains(tree: WholeChoice, state: _State) -> bool:
-    return (tree.item, tree.need) == state or any(
-        _contains(child, state) for child in tree.children
-    )
+    stack = [tree]
+    while stack:
+        cur = stack.pop()
+        if (cur.item, cur.need) == state:
+            return True
+        stack.extend(cur.children)
+    return False
 
 
 def _solve_choice(
@@ -541,30 +975,45 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
         return root
 
     paid: set[str] = set()
-
-    def visit(node: WholeChoice) -> WholeChoice:
+    stack: list[tuple[WholeChoice, bool]] = [(root, False)]
+    built: list[WholeChoice] = []
+    while stack:
+        node, ready = stack.pop()
+        if ready:
+            count = len(node.children)
+            children = tuple(built[-count:])
+            del built[-count:]
+            if all(a is b for a, b in zip(children, node.children)):
+                built.append(node)
+            else:
+                cost = node.own_cost + sum(child.cost or 0.0 for child in children)
+                spread = node.own_variance + sum(child.variance for child in children)
+                built.append(replace(node, cost=cost, variance=spread, children=children))
+            continue
         if node.once and node.item in paid:
             # 已经付过：成本归零，子树也不必再算（那一份是给这条支路用的）。
-            return WholeChoice(
-                item=node.item,
-                need=node.need,
-                cost=0.0,
-                own_cost=0.0,
-                own_variance=0.0,
-                once=True,
-                already_paid=True,
-                tree=True,
+            built.append(
+                WholeChoice(
+                    item=node.item,
+                    need=node.need,
+                    cost=0.0,
+                    own_cost=0.0,
+                    own_variance=0.0,
+                    once=True,
+                    already_paid=True,
+                    tree=True,
+                )
             )
+            continue
         if node.once:
             paid.add(node.item)
-        children = tuple(visit(child) for child in node.children)
-        if not children or all(a is b for a, b in zip(children, node.children)):
-            return node
-        cost = node.own_cost + sum(child.cost or 0.0 for child in children)
-        spread = node.own_variance + sum(child.variance for child in children)
-        return replace(node, cost=cost, variance=spread, children=children)
-
-    return visit(root)
+        if not node.children:
+            built.append(node)
+            continue
+        stack.append((node, True))
+        for child in reversed(node.children):
+            stack.append((child, False))
+    return built[0]
 
 
 def whole_choice(
@@ -661,16 +1110,38 @@ def branch_choices(
             continue
         cap = -kept[0][0] if limit and len(kept) == limit else math.inf
         too_high = search.floor(offer) > cap + _EPS * (1 + cap)
-        if any(
-            search.price(key) is None or _contains(search.raw(key), state)
-            for key, _ in offer.inputs if not too_high or key[0] in recursive
+        child_bans: list[frozenset[str]] = []
+        cyclic = False
+        for (child_item, _), once in offer.inputs:
+            cban = search._child_ban(item, src, child_item, once, _EMPTY_BAN)
+            if cban is None:
+                cyclic = True
+                break
+            child_bans.append(cban)
+        if cyclic or any(
+            search.price(key, cban) is None or _contains(search.raw(key, cban), state)
+            for (key, _), cban in zip(offer.inputs, child_bans)
+            if not too_high or key[0] in recursive
         ):
             blocked.append(action_id)
             continue
         if too_high:
             continue
         # 与 choose 相同，只有原始最优动作会继续尝试共享前置的替换。
-        tree = offer.tree(state, search.raw)
+        children = tuple(
+            search.raw(key, cban)._as_once if once else search.raw(key, cban)
+            for (key, once), cban in zip(offer.inputs, child_bans)
+        )
+        tree = WholeChoice(
+            item=state[0], need=state[1],
+            cost=offer.own + sum(c.cost for c in children),
+            variance=offer.variance + sum(c.variance for c in children),
+            action_id=offer.source.segment.action_id,
+            label=offer.source.segment.label,
+            source=offer.source.action.source if offer.source.action else "",
+            calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
+            children=children, tree=True,
+        )
         cost = _paid_cost(tree, set())
         if src is price.offer.source:
             for alt in search.refinements(state, cap):

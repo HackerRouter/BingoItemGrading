@@ -412,24 +412,34 @@ def test_two_materials_can_share_a_trip() -> None:
     assert whole_choice(aset, result.curves, "a", 1, memo=memo) == alone
 
 
-@pytest.mark.skipif(
+_REAL_GRAPH_ITEMS = (
+    "minecraft:chainmail_boots",
+    "minecraft:birch_hanging_sign",
+    "minecraft:black_shulker_box",
+    "minecraft:respawn_anchor",
+    "minecraft:bamboo_shelf",
+)
+
+_needs_real_graph = pytest.mark.skipif(
     not actionsets.default_path("26.3").exists(),
     reason="需要先跑 `bg index actions` 生成落盘动作图",
 )
-def test_whole_order_on_real_graph() -> None:
-    """逐件求解和共用缓存应得到同一棵树，反转候选和前置顺序也一样。"""
-    graph = actionsets.read(actionsets.default_path("26.3"))
-    aset = graph.actionset
-    items = (
-        "minecraft:chainmail_boots",
-        "minecraft:birch_hanging_sign",
-        "minecraft:black_shulker_box",
-        "minecraft:respawn_anchor",
-        "minecraft:bamboo_shelf",
-    )
-    curves = solve(aset, items[0], 1.0, prune_dominated=True).curves
-    fresh = {}
-    for item in items:
+
+
+def _real_graph():
+    aset = actionsets.read(actionsets.default_path("26.3")).actionset
+    curves = solve(aset, _REAL_GRAPH_ITEMS[0], 1.0, prune_dominated=True).curves
+    return aset, curves
+
+
+@_needs_real_graph
+def test_real_graph_items_are_reachable() -> None:
+    """数据完整性：这几件在完整 26.3 动作图上应可达，且自付成本之和等于总价。
+
+    与顺序一致性分开测：数据缺口（例如缺 shulker_shell）只让本条失败。
+    """
+    aset, curves = _real_graph()
+    for item in _REAL_GRAPH_ITEMS:
         tree = whole_choice(aset, curves, item, 1.0, want_children=True)
         assert tree.feasible, item
         # 从各步自付成本核对总价，共用的前置只付一次。
@@ -440,7 +450,18 @@ def test_whole_order_on_real_graph() -> None:
             total += step.own_cost
             pending.extend(step.children)
         assert tree.cost == pytest.approx(total), item
-        fresh[item] = tree
+
+
+@_needs_real_graph
+def test_whole_order_on_real_graph() -> None:
+    """逐件求解和共用缓存应得到同一棵树，反转候选和前置顺序也一样。
+
+    不要求每件都可达：不可达的物品也必须在各种顺序下一致地不可达。
+    """
+    aset, curves = _real_graph()
+    items = _REAL_GRAPH_ITEMS
+    fresh = {item: whole_choice(aset, curves, item, 1.0, want_children=True) for item in items}
+    assert any(tree.feasible for tree in fresh.values()), "动作图上没有一件可达，顺序测试失去意义"
 
     reversed_curves = {
         name: replace(curve, segments=curve.segments[::-1]) for name, curve in curves.items()
@@ -477,3 +498,100 @@ def test_wider_budget_after_cheap_root_and_shared_memo() -> None:
     assert pick("cheap").cost == 10.0
     assert pick("cheap", "backup").cost == 20.0
     assert pick().cost == 2.0
+
+
+def _manual_curves(actions) -> tuple[ActionSet, dict[str, Curve]]:
+    aset = ActionSet("cyclic", tuple(actions))
+    by_item: dict[str, list[Segment]] = {}
+    for action in actions:
+        for item, amt in action.yields.items():
+            by_item.setdefault(item, []).append(
+                Segment(action.action_id, action.cost / amt, float("inf"), label=action.action_id)
+            )
+    return aset, {name: Curve.of(segs) for name, segs in by_item.items()}
+
+
+def test_discrete_amplifying_cycle_keeps_finite_bootstrap() -> None:
+    """离散增益环：need=1..4 退回出口，从 5 件起合法启动环（22 TU < 25 TU）。"""
+    aset, curves = _manual_curves([
+        Action("trade:tprod", "t", 5.0, {"t": 3.0}, requires=(Requirement("c", 1.0, MODE_PER_USE),)),
+        Action("trade:cprod", "c", 2.0, {"c": 3.0}, requires=(Requirement("t", 2.0, MODE_PER_USE),)),
+        Action("craft:exit", "t", 5.0, {"t": 1.0}),
+    ])
+    for need in (1.0, 2.0, 3.0, 4.0):
+        choice = whole_choice(aset, curves, "t", need)
+        assert choice.action_id == "craft:exit"
+        assert choice.cost == pytest.approx(5.0 * need)
+    choice = whole_choice(aset, curves, "t", 5.0, want_children=True)
+    assert choice.action_id == "trade:tprod"
+    assert choice.calls == pytest.approx(2.0)
+    assert choice.cost == pytest.approx(22.0)
+
+
+@pytest.mark.parametrize("yield_amount", [3.0, 100.0])
+def test_divisible_amplifying_cycle_falls_back_to_finite_exit(yield_amount: float) -> None:
+    """纯可分割增益环不能靠浮点下溢到 0.0 给出非法极限，也不得 RecursionError。"""
+    aset, curves = _manual_curves([
+        Action("mine:tprod", "t", 5.0, {"t": yield_amount}, requires=(Requirement("c", 1.0, MODE_PER_USE),)),
+        Action("craft:cprod", "c", 2.0, {"c": yield_amount}, requires=(Requirement("t", 2.0, MODE_PER_USE),)),
+        Action("craft:exit", "t", 5.0, {"t": 1.0}),
+    ])
+    for order in ([("t", 5.0), ("c", 3.0)], [("c", 3.0), ("t", 5.0)]):
+        memo = {}
+        got = {
+            name: whole_choice(aset, curves, name, need, memo=memo, want_children=True)
+            for name, need in order
+        }
+        assert got["t"].action_id == "craft:exit"
+        assert got["t"].cost == pytest.approx(25.0)
+        assert got["c"].action_id == "craft:cprod"
+        assert got["c"].cost == pytest.approx((2.0 + 10.0) * (3.0 / yield_amount))
+
+
+def test_divisible_amplifying_cycle_preserves_acyclic_alternative_and_order_independence() -> None:
+    """可分割增益环内若有不闭合环的合法替代来源，应选中它且共享 memo 仍与顺序无关。"""
+    aset, curves = _manual_curves([
+        Action("mine:tprod", "t", 5.0, {"t": 3.0}, requires=(Requirement("c", 1.0, MODE_PER_USE),)),
+        Action("craft:cprod", "c", 2.0, {"c": 3.0}, requires=(Requirement("t", 2.0, MODE_PER_USE),)),
+        Action("craft:c_direct", "c", 5.0, {"c": 1.0}),
+        Action("craft:exit", "t", 5.0, {"t": 1.0}),
+    ])
+    for order in ([("t", 5.0), ("c", 3.0)], [("c", 3.0), ("t", 5.0)]):
+        memo = {}
+        got = {
+            name: whole_choice(aset, curves, name, need, memo=memo, want_children=True)
+            for name, need in order
+        }
+        assert got["t"].action_id == "mine:tprod"
+        assert got["t"].children[0].action_id == "craft:c_direct"
+        assert got["t"].cost == pytest.approx(50.0 / 3.0)
+        assert got["c"].action_id == "craft:cprod"
+        assert got["c"].children[0].action_id == "craft:exit"
+        assert got["c"].cost == pytest.approx(12.0)
+
+
+def test_zero_cost_float_drift_cycle_terminates() -> None:
+    """零成本 1/49 × 49 浮点舍入漂移环不能靠微小漂移无限展开，应退回有限出口。"""
+    aset, curves = _manual_curves([
+        Action("craft:a_to_b", "a", 0.0, {"a": 49.0}, requires=(Requirement("b", 1.0, MODE_PER_USE),)),
+        Action("craft:b_to_a", "b", 0.0, {"b": 1.0}, requires=(Requirement("a", 49.0, MODE_PER_USE),)),
+        Action("craft:exit_a", "a", 5.0, {"a": 1.0}),
+    ])
+    choice = whole_choice(aset, curves, "a", 1.0, want_children=True)
+    assert choice.action_id == "craft:exit_a"
+    assert choice.cost == pytest.approx(5.0)
+
+
+def test_zero_cost_mixed_expanding_cycle_does_not_overflow() -> None:
+    """零成本混合（离散+可分割）膨胀环不能把 need 翻倍到 inf 导致 OverflowError。"""
+    aset, curves = _manual_curves([
+        Action("craft:exit_i0", "i0", 1.0, {"i0": 1.0}),
+        Action("trade:e0", "i1", 0.0, {"i1": 5.0}, requires=(Requirement("i0", 2.0, MODE_ONCE),)),
+        Action("trade:e2", "i0", 0.0, {"i0": 1.0}, requires=(Requirement("i1", 3.0, MODE_PER_USE),)),
+        Action("craft:e6", "i1", 0.0, {"i1": 3.0}, requires=(Requirement("i0", 2.0, MODE_PER_USE),)),
+    ])
+    choice = whole_choice(aset, curves, "i0", 1.0, want_children=True)
+    assert choice.action_id == "craft:exit_i0"
+    assert choice.cost == pytest.approx(1.0)
+
+
