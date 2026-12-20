@@ -23,6 +23,7 @@ def mine_cave(
     requires: tuple[Requirement, ...] = (),
     race: str | None = None,
     entries_per_block: float = 1.0,
+    dimension: str | None = None,
 ) -> Action | None:
     """洞穴暴露的方块：走到洞口、沿洞穴下潜、走过去挖。
 
@@ -36,7 +37,10 @@ def mine_cave(
     即 0.075）；凑 `batch` 件要挖 `batch / entries_per_block` 块。
     """
     parts = ctx.cave_block_parts(
-        block, break_block=break_block, find_distance=find_distance
+        block,
+        dimension=dimension,
+        break_block=break_block,
+        find_distance=find_distance,
     )
     if parts is None:
         bundle.note(f"{block} 没有洞穴暴露统计，这条路线缺席")
@@ -80,6 +84,7 @@ def mine_surface(
     requires: tuple[Requirement, ...] = (),
     race: str | None = None,
     entries_per_block: float = 1.0,
+    dimension: str | None = None,
 ) -> Action | None:
     """露头方块（粘土、沙子这类）：看得见，不用挖矿道。
 
@@ -94,7 +99,10 @@ def mine_surface(
     按 1 块 1 件算会把代价压到实际的十几分之一。
     """
     parts = ctx.surface_block_parts(
-        block, break_block=break_block, find_distance=find_distance
+        block,
+        dimension=dimension,
+        break_block=break_block,
+        find_distance=find_distance,
     )
     if not parts or parts[0] is None:
         bundle.note(f"{block} 没有地表区段的密度，这条路线缺席")

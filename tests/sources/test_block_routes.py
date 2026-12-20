@@ -215,3 +215,65 @@ def test_compressed_block_still_has_no_scatter_route(ctx: CaseContext) -> None:
     built = actions.build(ctx, "minecraft:coal_block")
     ids = {a.action_id for a in built.actionset().actions}
     assert not any(name.startswith("mine:vein:coal_block") for name in ids)
+
+
+def test_measured_exposure_overrides_dimension_route(ctx: CaseContext) -> None:
+    """下界方块按实测暴露分：露着算暴露、埋着算埋着、无数据才看路线。"""
+    assert ctx.exposure_state("minecraft:glowstone", dimension="minecraft:the_nether") == "exposed"
+    assert (
+        ctx.exposure_state(
+            "minecraft:nether_quartz_ore", dimension="minecraft:the_nether"
+        )
+        == "buried"
+    )
+    assert (
+        ctx.exposure_state("minecraft:ancient_debris", dimension="minecraft:the_nether")
+        == "buried"
+    )
+    assert ctx.exposure_state("minecraft:netherrack", dimension="minecraft:the_nether") is None
+    # 矿石按群系分行存：不能因为某个小群系 100% 泡水就把整件判成露着。
+    assert (
+        ctx.exposure_state(
+            "minecraft:deepslate_emerald_ore", dimension="minecraft:overworld"
+        )
+        == "buried"
+    )
+
+
+def test_buried_nether_debris_uses_tunnelling_and_needs_access(
+    ctx: CaseContext,
+) -> None:
+    """`ancient_debris` 实测 100% 埋着，不能再走二维搜索（1.84 TU/个）。"""
+    built = actions.build(ctx, "minecraft:ancient_debris")
+    vein = next(
+        a for a in built.actionset().actions if a.action_id == "mine:vein:ancient_debris"
+    )
+    assert vein.source == "mining"
+    assert "capability:nether_access" in {r.item for r in vein.requires}
+
+
+def test_nether_exposure_routes_carry_dimension_access(ctx: CaseContext) -> None:
+    """下界石英矿的洞穴暴露路线必须带 `nether_access`，不能白嫖维度。"""
+    built = actions.build(ctx, "minecraft:quartz")
+    cave = next(
+        a
+        for a in built.actionset().actions
+        if a.action_id == "mine:cave:nether_quartz_ore"
+    )
+    assert cave.source == "ore_exposure:cave"
+    assert "capability:nether_access" in {r.item for r in cave.requires}
+    vein = next(
+        a
+        for a in built.actionset().actions
+        if a.action_id == "mine:vein:nether_quartz_ore"
+    )
+    assert vein.source == "mining"
+
+
+def test_exposed_surface_block_keeps_search_route(ctx: CaseContext) -> None:
+    """实测露着的方块（甜浆果丛 99.8% 贴空气）仍走二维搜索，不被逼去打洞。"""
+    built = actions.build(ctx, "minecraft:sweet_berries")
+    vein = next(
+        a for a in built.actionset().actions if a.action_id == "mine:vein:sweet_berry_bush"
+    )
+    assert vein.source == "block_density:search"

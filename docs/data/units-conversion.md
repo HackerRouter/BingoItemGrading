@@ -206,6 +206,8 @@ y < 0 默认围岩为 `deepslate`，否则 `stone`；下界整块是 `netherrack
 
 **没有暴露数据的方块不给地表/洞穴来源**：段填充率只能说明「这段整体敞开不敞开」，说明不了「方块自己露不露」。`iron_ore` 在 y48~63 段有 1.7 块/区块、上方段是空气，按段级数据会算出 1.07 TU/个，实际要挖 14 TU。宁可保守（只走矿道），不造假来源。
 
+**散点模型何时走二维搜索 vs 打洞**：有实测暴露且暴露份额 < 50%（与 `ExposureRoutes.SURFACE_SHARE` 同口径）算埋着，`mine_vein` 只走三维挖掘模型（`ancient_debris` 100% 埋着，散点单价 1.84 → 618 TU/个）；实测露着或没有暴露数据的方块沿用槽位路线，非 `underground` 才给二维搜索。地表/洞穴路线按方块所在维度查密度，下界/末地方块的挖掘与暴露路线都挂维度入口的 `once` 前置（`capability:nether_access` / `the_end_access`），不能绕过维度前置白拿。
+
 **样本量判据**：算代价前先看这条密度统计数到了多少块目标方块（`total_blocks`）。低于 `MIN_DENSITY_BLOCKS = 200` 时密度估不稳，代价标为仅供参考。判据用方块数而不是区块数——理由见 [ADR 0019](adr/0019-density-sample-size-in-blocks.md)。上游的区块级 `reliable` 只作为信息字段随输出带出，不参与过滤。
 
 ## 熔炼折算

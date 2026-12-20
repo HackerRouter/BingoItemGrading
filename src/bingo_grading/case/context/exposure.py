@@ -52,6 +52,54 @@ class ExposureMixin:
         return None
 
 
+    # 与 `ExposureRoutes.SURFACE_SHARE` 一致：空气或水暴露过半算露着，
+    # 否则算埋着（主模型强制打洞）。
+    EXPOSED_SHARE = 0.5
+
+    def exposure_state(
+        self, block: str, *, dimension: str | None = None
+    ) -> str | None:
+        """方块在该维度的实测暴露：`"exposed"` / `"buried"` / `None`（无数据）。
+
+        `block_exposure` 用 `air_exposed_share + water_share`；
+        `ore_exposure` 是按群系分行存的，先把该维度的行加总再算
+        `Σ(air_exposed + water_exposed) / Σper_chunk_density`，不挑单个群系的
+        高端（`deepslate_emerald_ore` 在沼泽只有 0.0005 块/区块、却 100% 泡水，
+        挑最大会把整件判成露着）。
+        没有暴露行时返回 `None`，调用方不能默认它埋着或露着，要退回路线分类。
+        """
+        dimension = dimension or self.dimension
+        for row in self.store.of("block_exposure", block):
+            if row.dimension != dimension:
+                continue
+            value = row.value
+            share = float(value.get("air_exposed_share") or 0.0) + float(
+                value.get("water_share") or 0.0
+            )
+            return "exposed" if share >= self.EXPOSED_SHARE else "buried"
+        rows = [
+            row
+            for row in self.store.of("ore_exposure", block)
+            if row.dimension == dimension
+        ]
+        if not rows:
+            return None
+        density = 0.0
+        exposed = 0.0
+        fallback = 0.0
+        for row in rows:
+            value = row.value
+            density += float(value.get("per_chunk_density") or 0.0)
+            exposed += float(value.get("air_exposed") or 0.0) + float(
+                value.get("water_exposed") or 0.0
+            )
+            fallback = max(
+                fallback, float(value.get("air_exposed_share") or 0.0)
+            )
+        share = exposed / density if density > 0.0 else fallback
+        return "exposed" if share >= self.EXPOSED_SHARE else "buried"
+
+
     def _section_fills(self, dimension: str) -> dict[int, dict[str, float]]:
         """该维度每个纵段的实心占比：`{起始y: {"fill": 含流, "dry": 扣水}}`。
 

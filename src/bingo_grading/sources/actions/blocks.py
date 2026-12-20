@@ -141,6 +141,8 @@ def _block(
         made_crop = plant_crop(record, ctx, result)
         if made_crop:
             return None
+    block_dimension = ctx.block_dimension(block)
+    exposure_state = ctx.exposure_state(block, dimension=block_dimension)
     entries = float(record.yield_per_trigger or 1.0)
     # 精准采集记录的工具由能力自带（能力按具体工具与方块要求归约）。
     # 若这里还照旧挂最弱工具，就会要求「木镐 + 铁镐能力」两把工具重复付费。
@@ -199,6 +201,16 @@ def _block(
             if cap is not None:
                 extra_requires.append(Requirement(cap, 1.0, MODE_ONCE))
     block_requires = tool_requires + tuple(extra_requires)
+    # 方块在哪个维度有非零密度就在哪挖。下界矿石在主世界群系下只有空行，
+    # 按默认维度查会把整条挖矿路线判掉。
+    cross_requires: tuple[Requirement, ...] = ()
+    if block_dimension != "minecraft:overworld":
+        access = DIMENSION_ACCESS.get(block_dimension)
+        if access is not None:
+            access = _ensure_access(ctx, result, once_caps, block_dimension, access)
+            if access:
+                cross_requires = (Requirement(access, 1.0, MODE_ONCE),)
+    all_requires = cross_requires + block_requires
     made = 0
     surface = mine_surface(
         result.bundle,
@@ -207,8 +219,9 @@ def _block(
         item=record.item,
         batch=1.0,
         action_id=f"mine:surface:{base}",
-        requires=block_requires,
+        requires=all_requires,
         entries_per_block=entries,
+        dimension=block_dimension,
     )
     if surface is not None:
         result.emit(surface)
@@ -220,22 +233,13 @@ def _block(
         item=record.item,
         batch=1.0,
         action_id=f"mine:cave:{base}",
-        requires=block_requires,
+        requires=all_requires,
         entries_per_block=entries,
+        dimension=block_dimension,
     )
     if cave is not None:
         result.emit(cave)
         made += 1
-    # 方块在哪个维度有非零密度就在哪挖。下界矿石在主世界群系下只有空行，
-    # 按默认维度查会把整条挖矿路线判掉。
-    block_dimension = ctx.block_dimension(block)
-    cross_requires: tuple[Requirement, ...] = ()
-    if block_dimension != "minecraft:overworld":
-        access = DIMENSION_ACCESS.get(block_dimension)
-        if access is not None:
-            access = _ensure_access(ctx, result, once_caps, block_dimension, access)
-            if access:
-                cross_requires = (Requirement(access, 1.0, MODE_ONCE),)
     # 只有**会自然生成**的方块才有「散点分布」这回事。煤块 / 钻石块 / 铁块
     # 这类 9 合 1 的压缩方块没有 worldgen feature，`block_density` 那几行
     # 只是结构里的几堆；按散点模型算（一维 `1/ρ` 或二维搜索都一样）会得出
@@ -260,12 +264,20 @@ def _block(
             batch=1.0,
             entries_per_block=entries,
             dimension=block_dimension,
-            requires=cross_requires + block_requires,
+            requires=all_requires,
             action_id=f"mine:vein:{base}",
-            # 只有真正埋着的方块才用「挖穿岩层」的矿道模型。地表/树上的稀疏
-            # 方块（蜂巢 ρ=0.0048/区块、紫颂花、仙人掌花）`1/ρ` 线性外推会
-            # 给出五位数——同一处蜂巢取蜜只要 4.85 TU，作为物品却要 111456 TU。
-            search_ok=record.route != "underground",
+            # 实测埋着（暴露份额 < 50%，如 ancient_debris、下界石英矿）才强制
+            # 打洞；实测露着或没有暴露数据时沿用槽位路线判断（other_dimension
+            # 的下界方块没有路线清单可依，但露着的仍走二维搜索）。
+            #
+            # 地表/树上的稀疏方块（蜂巢 ρ=0.0048/区块、紫颂花、仙人掌花）
+            # `1/ρ` 线性外推会给出五位数——同一处蜂巢取蜜只要 4.85 TU，
+            # 作为物品却要 111456 TU，不能走打洞。
+            search_ok=(
+                False
+                if exposure_state == "buried"
+                else record.route != "underground"
+            ),
         )
         if not compressed
         else None
