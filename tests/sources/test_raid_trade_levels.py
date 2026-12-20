@@ -301,16 +301,16 @@ def test_stock_is_shared_across_levels_of_one_chain() -> None:
 
 
 def test_training_materials_are_consumed_not_shared() -> None:
-    """升级对价是**消耗品**，必须走 `per_use`；只有等级能力才是 `once`。
+    """升级对价与上一级村民都按调用消耗（`per_use`），不能按同名共享记一次。
 
-    `once` 在整次口径里会被 `plan/whole.py::dedupe_once_costs` 按物品名去重
-    ——同一份材料被几个等级各要一批时，后面的会被「前面已经付过」记成 0。
+    `per_use` 在整次口径里会按 `qty × calls` 递归缩放：一次 `train` 只养一个
+    村民，养 N 个就要 N 份上一级村民，升级对价也按 N 份收。
+    `once` 会被 `plan/whole.py::dedupe_once_costs` 按物品名去重——同一份材料
+    被几个等级各要一批时，后面的会被「前面已经付过」记成 0；上一级村民写成
+    `once` 则让「养 2 个村民到 3 级」只算 1 份 2 级成本。
+
     armorer 4→5 的链要 8 / 10 / 8 / 12 四批绿宝石，写成 `once` 只收前两批，
     整条路线从 816.81 掉到 527.72。
-
-    这一条与 `_trade()`（购买动作）的口径必须一致：对价 `per_use`、
-    capability `once`。全仓其余来源族（`crops.py` 种子、`mobs.py` 桶、
-    `structures.py` 地图）也都是这个分工。
     """
     offer = {
         "wants": [{"id": "minecraft:emerald", "count": 8}],
@@ -340,7 +340,7 @@ def test_training_materials_are_consumed_not_shared() -> None:
     action = sink.actions[0]
     modes = {req.item: req.mode for req in action.requires}
     assert modes["minecraft:emerald"] == "per_use", modes
-    assert modes["capability:villager:armorer/4"] == "once", modes
+    assert modes["capability:villager:armorer/4"] == "per_use", modes
 
 
 @needs_data

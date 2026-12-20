@@ -89,6 +89,53 @@ def test_atomic_quantity_scales_with_calls() -> None:
     assert choice.cost == pytest.approx(1.0 + 20.0)
 
 
+def test_training_chain_scales_previous_level_per_villager() -> None:
+    """养 N 个村民到高一级 = 各自付一份完整升级链；只有村庄这类 `once` 共享。
+
+    旧口径把上一级村民写成 `once`，`calls=N` 不乘 `qty`，「养 2 个」只算
+    1 份上一级成本。这里 N=2 应比 N=1 多出一整条 2 级成本，村庄行程只付一次。
+    """
+    actionset, solved = _solved(
+        (
+            Action(
+                "travel:villages",
+                "capability:minecraft:villages",
+                10.0,
+                {"capability:minecraft:villages": 1.0},
+            ),
+            Action("craft:emerald", "minecraft:emerald", 2.0, {"minecraft:emerald": 1.0}),
+            Action(
+                "train:2:x",
+                "capability:villager:x/2",
+                5.0,
+                {"capability:villager:x/2": 1.0},
+                requires=(
+                    Requirement("minecraft:emerald", 10.0, MODE_PER_USE),
+                    Requirement("capability:minecraft:villages", 1.0, MODE_ONCE),
+                ),
+            ),
+            Action(
+                "train:3:x",
+                "capability:villager:x/3",
+                5.0,
+                {"capability:villager:x/3": 1.0},
+                requires=(
+                    Requirement("minecraft:emerald", 10.0, MODE_PER_USE),
+                    Requirement("capability:villager:x/2", 1.0, MODE_PER_USE),
+                ),
+            ),
+        ),
+        target="capability:villager:x/3",
+    )
+    one = whole_choice(actionset, solved.curves, "capability:villager:x/3", 1.0)
+    two = whole_choice(actionset, solved.curves, "capability:villager:x/3", 2.0)
+    # 单个：train3 5 + 10 绿宝石 20 + train2 5 + 10 绿宝石 20 + 村庄 10 = 60
+    assert one.cost == pytest.approx(60.0)
+    # 两个：两份升级链（2×(5+20+5+20)=100）+ 村庄只付一次 10 = 110
+    # 旧 `once` 口径只算 85（上一级 2 级村民只付 1 份）
+    assert two.cost == pytest.approx(110.0)
+
+
 def test_once_dedup_applies_without_asking_for_children() -> None:
     """`want_children=False` 也走去重：`bg grade` 只报一个数，口径必须和 `bg plan` 一致。
 

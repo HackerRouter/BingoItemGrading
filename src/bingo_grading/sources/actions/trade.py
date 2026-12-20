@@ -84,13 +84,14 @@ def _trade(
     trained: str | None = None
     if level > 1:
         # 等级门槛单独造一条动作（见 `_villager_level_capability()`），
-        # 挂在 `once` 上：升到 4 级只付一次，买第 2、3 个末影珍珠不再重付。
+        # 在交易动作上挂在 `once` 上：同一批村民能连续交易多件，不按调用次数
+        # 重复养（库存额度由 `capacity = stock × villagers` 限制）。
         # 不能并进 `per_use` —— 那等于每买一件都重新养一遍村民。
         #
         # **村民数量要跟着等级门槛一起放大**：`capability:villager:<职业>/<级>`
         # 本来就把「养一个村民到这一级」算进了成本，所以 qty=villagers 是
-        # 「养 villagers 个这样的村民」。两者不能各写一半（只放大村庄前置、
-        # 不放大等级能力，会让高等级物品反而更便宜）。
+        # 「养 villagers 个这样的村民」（链内上一级按 `per_use` 各自计费）。
+        # 两者不能各写一半（只放大村庄前置、不放大等级能力，会让高等级物品反而更便宜）。
         base = _villager_level_capability(
             ctx, result, once_caps, profession, level
         )
@@ -304,8 +305,10 @@ def _villager_level_capability(
     """造「村民已升到 `level` 级」的 `once` 前置（已造过就复用）。
 
     为什么不把升级对价直接挂到交易动作上：那会把升级费并进 `per_use`，
-    买第 2、3 件时又付一遍整段升级成本。等级是一次性的，必须走 `once`；
-    而 `once` 前置不能和购买对价共用同一个物品名（引擎不允许同物品多模式），
+    买第 2、3 件时又付一遍整段升级成本。交易动作把等级能力挂在 `once` 上；
+    而升级链内部每一级对上一级村民的需求按 `per_use` 计价——每个村民各自
+    从 1 级养上来，只有村庄行程这类共享状态走 `once`。
+    前置不能和购买对价共用同一个物品名（引擎不允许同物品多模式），
     所以用一个只表示「等级到了」的构造产出来承接。
 
     **每一级为每条报价各造一条升级动作**，产出同一个能力。这样「花绿宝石买」
@@ -435,8 +438,11 @@ def _emit_training_actions(
             if qty > 1e-9
         ]
         if previous:
-            # 等级能力是**一次性状态**（升上去就一直有），这才是 `once`。
-            requires.append(Requirement(previous, 1.0, MODE_ONCE))
+            # 上一级村民是**按调用消耗**的：一次 `train` 只养一个村民，养 N 个
+            # 就要 N 份上一级。写成 `once` 会按同名共享只付 1 份上一级——养 2 个
+            # 到 3 级只算 1 份 2 级成本。`per_use` 会让 `_Source.offer` 按
+            # `qty × calls` 递归缩放，而村庄行程等真共享的 `once` 仍只付一次。
+            requires.append(Requirement(previous, 1.0, MODE_PER_USE))
         result.emit(
             Action(
                 action_id=f"train:{prev + 1}:{_short(trade_id)}",
