@@ -196,8 +196,8 @@
       "kind": "mechanism",
       "why": "生物掉落的熟食要挂打火石前置（击杀带点燃）。",
       "expect": {
-        "route": "craft:cooked_chicken#1",
-        "whole_cost_tu": 19.6049
+        "route": "smelt:cooked_chicken#0",
+        "whole_cost_tu": 26.0964
       }
     },
     {

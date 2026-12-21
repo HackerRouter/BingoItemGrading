@@ -106,6 +106,14 @@ def craft(
 
 
 
+_COOK_LABELS: dict[str, str] = {
+    "minecraft:smelting": "熔炼",
+    "minecraft:blasting": "高炉熔炼",
+    "minecraft:smoking": "烟熏",
+    "minecraft:campfire_cooking": "营火烹饪",
+}
+
+
 def smelt(
     bundle: ActionBundle,
     ctx: CaseContext,
@@ -115,23 +123,35 @@ def smelt(
     batch: float = 1.0,
     action_id: str | None = None,
     dimension: str | None = None,
+    serializer: str = "minecraft:smelting",
+    station: str | None = None,
 ) -> Action:
-    """熔炼：`batch` 个原料 → `batch` 个成品。
+    """烹饪：`batch` 个原料 → `batch` 个成品。
 
-    成本只含冶炼时间；燃料是 `per_use` 消耗品 `capability:smelt_fuel`
-    （一次熔炼一份），由 `sources/constructs.py` 里各可燃物的构造产出，
-    求解器会按最便宜的燃料（煤 / 木炭 / 木板 / 原木 / 木棍 / 竹子…）定价。
+    成本只含烹饪时间（按 `serializer` 取 `gamedata.COOK_SECONDS`）；燃料是
+    `per_use` 消耗品 `capability:smelt_fuel`（一次烹饪一份），由
+    `sources/constructs.py` 里各可燃物的构造产出，求解器会按最便宜的燃料
+    （煤 / 木炭 / 木板 / 木棍 / 竹子…）定价。营火不消耗燃料。
+    高炉 / 烟熏炉 / 营火按 `station` 挂 `once` 站点前置。
     """
-    cost, notes = ctx.smelt(batch, dimension=dimension)
+    cost, notes = ctx.smelt(batch, serializer=serializer, dimension=dimension)
     bundle.assumptions.extend(notes)
     bundle.record(action_id or f"smelt:{item}", cost)
-    return craft(
-        bundle,
+    requires: list[Requirement] = [Requirement(raw, batch, MODE_PER_USE)]
+    if serializer in gamedata.COOK_FUEL_SERIALIZERS:
+        requires.append(Requirement(SMELT_FUEL, batch, MODE_PER_USE))
+    if serializer in gamedata.COOK_STATION_SERIALIZERS:
+        if station:
+            requires.append(Requirement(station, 1.0, MODE_ONCE))
+        else:
+            bundle.note(f"{serializer} 缺站点信息：未挂站点前置")
+    return Action(
         action_id=action_id or f"smelt:{item}",
-        yields={item: batch},
-        inputs={raw: batch, SMELT_FUEL: batch},
+        item=item,
         cost=cost.value,
-        label=f"熔炼 {batch:g} 个 {raw}",
+        yields={item: batch},
+        requires=tuple(requires),
+        label=f"{_COOK_LABELS.get(serializer, '烹饪')} {batch:g} 个 {raw}",
         source="smelt",
     )
 

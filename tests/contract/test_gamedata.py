@@ -58,3 +58,21 @@ def test_fuel_table_covers_wood_and_coal_but_not_nether_wood() -> None:
         for item in gamedata.FUEL_BURN_TICKS
     )
     assert all(ticks > 0 for ticks in gamedata.FUEL_BURN_TICKS.values())
+
+
+def test_cook_seconds_cover_the_four_cooking_serializers() -> None:
+    """烹饪工时按工序分开：熔炉 10s、高炉/烟熏炉 5s、营火 30s。"""
+    assert gamedata.COOK_SECONDS == {
+        "minecraft:smelting": 10.0,
+        "minecraft:blasting": 5.0,
+        "minecraft:smoking": 5.0,
+        "minecraft:campfire_cooking": 30.0,
+    }
+    # 营火不烧燃料；熔炉是基础工位，不挂站点前置。
+    assert "minecraft:campfire_cooking" not in gamedata.COOK_FUEL_SERIALIZERS
+    assert "minecraft:smelting" not in gamedata.COOK_STATION_SERIALIZERS
+    assert gamedata.COOK_STATION_SERIALIZERS == {
+        "minecraft:blasting",
+        "minecraft:smoking",
+        "minecraft:campfire_cooking",
+    }

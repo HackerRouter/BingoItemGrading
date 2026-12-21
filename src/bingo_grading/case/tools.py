@@ -162,7 +162,26 @@ def _conversion_cost(
             return None
         ingredients[name] = ingredients.get(name, 0.0) + qty
         total += cost * qty
-    return total / max(conversion.yields, 1e-9), ingredients
+    yields = max(conversion.yields, 1e-9)
+    cook = gamedata.COOK_SECONDS.get(conversion.serializer)
+    if cook:
+        total += seconds(cook)
+        if (
+            conversion.serializer in gamedata.COOK_STATION_SERIALIZERS
+            and conversion.station
+        ):
+            station = estimate_cost(
+                ctx,
+                conversion.station,
+                depth=depth - 1,
+                cache=cache,
+                stack=stack,
+                state=state,
+            )
+            if math.isinf(station):
+                return None
+            total += station
+    return total / yields, ingredients
 
 
 def _describe(conversion: facts.Conversion, ingredients: dict[str, float]) -> str:
@@ -175,10 +194,8 @@ def _describe(conversion: facts.Conversion, ingredients: dict[str, float]) -> st
 
 
 def _melted(conversion: facts.Conversion) -> bool:
-    """熔炼 / 爆烤这类「单原料 + 燃料」的配方。"""
-    return conversion.serializer.startswith(
-        ("minecraft:smelting", "minecraft:blasting")
-    )
+    """烹饪类配方：单原料 + 时间（smelting / blasting / smoking / campfire）。"""
+    return conversion.serializer in gamedata.COOK_SECONDS
 
 
 def _ingredient_combos(
@@ -323,10 +340,12 @@ def ensure_tool(
                     f"只展开最便宜的 {len(combos)} 种（MAX_COMBOS={MAX_COMBOS}）"
                 )
             for cost, ingredients in combos:
-                # 同一组原料只建一个动作：熔炼与爆烤、有序与无序合成在当前
-                # 成本模型里算的是同一笔账，重复建只会给求解器添冗余。
+                # 同一组原料只建一个动作：同一种烹饪工序（smelting/blasting/…）
+                # 在当前成本模型里算的是同一笔账，重复建只会给求解器添冗余；
+                # 不同工序的时长与站点不同，必须分开。
                 signature = (
                     "smelt" if _melted(conversion) else "craft",
+                    conversion.serializer if _melted(conversion) else "",
                     tuple(sorted(ingredients.items())),
                 )
                 if signature in seen:
@@ -340,13 +359,21 @@ def ensure_tool(
                 tuple(sorted(plan[2].items())),
             )
         )
-        for index, (_cost, conversion, ingredients) in enumerate(plans, start=1):
+        for _cost, conversion, ingredients in plans:
             if not all(
                 ensure_tool(bundle, ctx, ingredient, depth=depth - 1, _memo=memo)
                 for ingredient in ingredients
             ):
                 continue  # 这条组合缺原料（或踩到环），跳过；其他组合仍可成立
-            suffix = "" if index == 1 else f"~{index}"
+            station = conversion.station if _melted(conversion) else None
+            if (
+                _melted(conversion)
+                and conversion.serializer in gamedata.COOK_STATION_SERIALIZERS
+                and station
+            ):
+                if not ensure_tool(bundle, ctx, station, depth=depth - 1, _memo=memo):
+                    continue
+            suffix = "" if made == 0 else f"~{made + 1}"
             if _melted(conversion):
                 raw = sorted(ingredients)[0]
                 bundle.add(
@@ -357,6 +384,8 @@ def ensure_tool(
                         raw=raw,
                         batch=conversion.yields,
                         action_id=f"tool:smelt:{item}{suffix}",
+                        serializer=conversion.serializer,
+                        station=station,
                     )
                 )
             else:

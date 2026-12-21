@@ -181,18 +181,23 @@ class RecipesMixin:
         self,
         count: float,
         *,
+        serializer: str = "minecraft:smelting",
         dimension: str | None = None,
     ) -> tuple[Sourced, list[str]]:
-        """熔炼 `count` 个物品的代价：只有冶炼时间（燃料另算）。
+        """烹饪 `count` 个物品的代价：只有烹饪时间（燃料另算）。
 
-        燃料不再在这里写死「挖煤」——那是可选消耗品，由动作挂
-        `capability:smelt_fuel`（一次熔炼一份）的 `per_use` 前置，
-        再由 `sources/constructs.py` 的可燃物构造按单位价格竞争。
+        时长按 `serializer` 取 `gamedata.COOK_SECONDS`（熔炉 10s、高炉/烟熏炉 5s、
+        营火 30s）。燃料不再在这里写死「挖煤」——那是可选消耗品，由动作挂
+        `capability:smelt_fuel`（一次烹饪一份）的 `per_use` 前置，营火除外。
         返回 (cost, assumptions)。
         """
-        cost = count * gamedata.SMELT_SECONDS / units.SECONDS_PER_TU
-        detail = (
-            f"冶炼 {count:g} 个：{gamedata.SMELT_SECONDS:g}s/个"
-            f"（燃料见 capability:smelt_fuel）"
-        )
+        try:
+            seconds = gamedata.COOK_SECONDS[serializer]
+        except KeyError as exc:
+            raise ValueError(f"未知的烹饪序列化器：{serializer}") from exc
+        cost = count * seconds / units.SECONDS_PER_TU
+        process = serializer.split(":")[-1]
+        detail = f"烹饪 {count:g} 个（{process}）：{seconds:g}s/个"
+        if serializer in gamedata.COOK_FUEL_SERIALIZERS:
+            detail += "（燃料见 capability:smelt_fuel）"
         return Sourced(cost, "smelt", detail), []

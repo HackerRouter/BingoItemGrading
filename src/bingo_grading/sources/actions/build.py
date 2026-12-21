@@ -449,9 +449,15 @@ def _from_conversion(
     yields = {conversion.output: float(conversion.yields)}
     if conversion.serializer in SMELT_SERIALIZERS and len(inputs) == 1:
         raw = next(iter(inputs))
-        # 燃料构造（`capability:smelt_fuel` 的各种可燃物来源）随第一次熔炼展开。
+        # 燃料构造与站点物品随烹饪配方展开。
         if result.visit is not None:
-            result.visit(_constructs.SMELT_FUEL, 0)
+            if conversion.serializer in gamedata.COOK_FUEL_SERIALIZERS:
+                result.visit(_constructs.SMELT_FUEL, 0)
+            if (
+                conversion.serializer in gamedata.COOK_STATION_SERIALIZERS
+                and conversion.station
+            ):
+                result.visit(conversion.station, 0)
         action = smelt(
             result.bundle,
             ctx,
@@ -459,6 +465,8 @@ def _from_conversion(
             raw=raw,
             batch=float(conversion.yields),
             action_id=f"smelt:{_short(conversion.output)}#{position}",
+            serializer=conversion.serializer,
+            station=conversion.station,
         )
         return action
     return craft(

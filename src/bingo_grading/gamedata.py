@@ -765,12 +765,37 @@ UNDERGROUND_MINING_MATERIAL = "iron"
 # 破坏方块的默认类型（主世界）。挖矿道挖到的大多是围岩，不是目标矿。
 DEFAULT_BLOCK = "stone"
 
-# 熔炼一次耗时（秒）。熔炉 200 tick，高炉 100 tick；按熔炉计，
-# 因为高炉本身要先做出来（3 铁锭 + 5 铁锭 + 3 平滑石），对单个金锭不划算。
+# 熔炼一次耗时（秒）。26.3 的配方 JSON 里 smelting / blasting / smoking 的
+# `cookingtime` 都写 200 tick，高炉与烟熏炉的 2× 加速由
+# `minecraft:block/fast_cooking` 上下文谓词给出（`cooking/fast_speed_multiplier = 2.0`）；
+# 营火 600 tick。所以单件有效耗时分别是 10s / 5s / 5s / 30s。
 SMELT_SECONDS = 10.0
+BLAST_SECONDS = 5.0
+SMOKE_SECONDS = 5.0
+CAMPFIRE_COOK_SECONDS = 30.0
+
+COOK_SECONDS: dict[str, float] = {
+    "minecraft:smelting": SMELT_SECONDS,
+    "minecraft:blasting": BLAST_SECONDS,
+    "minecraft:smoking": SMOKE_SECONDS,
+    "minecraft:campfire_cooking": CAMPFIRE_COOK_SECONDS,
+}
+
+# 消耗燃料的烹饪工序。营火点燃后不烧燃料，不需要 `capability:smelt_fuel`。
+COOK_FUEL_SERIALIZERS: frozenset[str] = frozenset(
+    {"minecraft:smelting", "minecraft:blasting", "minecraft:smoking"}
+)
+
+# 需要挂 `once` 站点前置的烹饪工序。熔炉与工作台、切石机一样视为基础工位，
+# 不单独建模站点；高炉 / 烟熏炉 / 营火是专用设备，站点由各自合成链定价。
+COOK_STATION_SERIALIZERS: frozenset[str] = frozenset(
+    {"minecraft:blasting", "minecraft:smoking", "minecraft:campfire_cooking"}
+)
 
 # 一次熔炼烧掉的燃料时长（tick）。原版 `AbstractFurnaceBlockEntity` 每
 # 200 tick 烧制一个物品；一种燃料能烧几次 = burn_ticks / 200。
+# `fast_cooking` 同时把燃烧时长减半（`burn_time_reduction_factor = 2`）并让
+# 烹饪速度翻倍，所以高炉 / 烟熏炉每件消耗的燃料时长仍是 200 tick。
 SMELT_FURNACE_TICKS = 200.0
 
 # 燃料燃烧时长（tick）。数值来自原版 `AbstractFurnaceBlockEntity.getFuel()`

@@ -212,14 +212,18 @@ y < 0 默认围岩为 `deepslate`，否则 `stone`；下界整块是 `netherrack
 
 ## 熔炼折算
 
-金锭这类需要熔炼的物品，代价 = 冶炼时间 + 燃料（燃料是可选消耗品，按最便宜的可燃物定价）：
+金锭这类需要烹饪的物品，代价 = 单件工时 × 数量 + 燃料（燃料是可选消耗品，按最便宜的可燃物定价），燃料类工序还要挂对应站点：
 
 | 量 | 值 | 说明 |
 |---|---|---|
-| `SMELT_SECONDS` | 10.0 秒/个 | 熔炉 200 tick；高炉是 100 tick，但要先做高炉（铁锭 + 平滑石），单个不划算 |
+| `COOK_SECONDS` | 序列化器 → 秒/个 | `smelting` 10s（熔炉 200 tick）、`blasting` 5s（高炉）、`smoking` 5s（烟熏炉）、`campfire_cooking` 30s（营火 600 tick） |
 | `SMELT_FURNACE_TICKS` | 200 | 一次熔炼烧掉的燃料时长（tick） |
-| `FUEL_BURN_TICKS` | 物品 → tick | 煤炭 / 木炭 1600、煤炭块 16000、木板 / 原木 / 木头 300、木棍 100、竹子 50 等 |
+| `FUEL_BURN_TICKS` | 物品 → tick | 煤炭 / 木炭 1600、煤炭块 16000、木板 300、木棍 100、竹子 50 等（原木类不进表） |
 
-燃料写成 `capability:smelt_fuel` 的 `per_use` 前置（一次熔炼一份），由 `sources/constructs.py` 为 `FUEL_BURN_TICKS` 的每种可燃物建一条构造，产出 `burn_ticks / 200` 份；求解器按单位价格自动挑最便宜的燃料。这样前期没有煤也能用木板 / 原木 / 木棍，且不会把「挖煤」的整段竖井固定成本摊进少量燃料里（旧口径把 1 次熔炼的 0.125 份煤按一次下矿计，多出约 20 TU）。
+26.3 配方 JSON 里 smelting / blasting / smoking 的 `cookingtime` 都是 200 tick；高炉与烟熏炉的 2× 加速来自 `minecraft:block/fast_cooking` 上下文谓词（`cooking/fast_speed_multiplier = 2.0`），同时燃料燃烧时长也减半（`burn_time_reduction_factor = 2`），所以每件消耗的燃料时长仍是 200 tick。
 
-燃料不是「顺带就有的」——它真的要从别处挖来。但冶炼是串行的（一个熔炉一次只炼一个），所以时间不能通过并联缩短。
+燃料写成 `capability:smelt_fuel` 的 `per_use` 前置（一次烹饪一份），由 `sources/constructs.py` 为 `FUEL_BURN_TICKS` 的每种可燃物建一条构造，产出 `burn_ticks / 200` 份；求解器按单位价格自动挑最便宜的燃料。这样前期没有煤也能用木板 / 木棍 / 竹子，且不会把「挖煤」的整段竖井固定成本摊进少量燃料里（旧口径把 1 次熔炼的 0.125 份煤按一次下矿计，多出约 20 TU）。营火不消耗燃料，因此 `campfire_cooking` 不挂 `capability:smelt_fuel`。
+
+燃料不是「顺带就有的」——它真的要从别处挖来。但烹饪是串行的（一个工位一次只处理一个物品）——营火 4 槽并行**有意不建模**（单件口径下收益为零、精确建模要改 `whole.py` 的 `_Source` 口径，取舍见 `docs/model/covered-register.md`），所以时间不能通过并联缩短。
+
+站点：高炉 / 烟熏炉 / 营火按 `serializer_station.json` 挂 `once` 站点前置（`minecraft:blast_furnace` / `minecraft:smoker` / `minecraft:campfire`），站点本身由各自合成链定价；熔炉与工作台、切石机一样视为基础工位，不单独建模站点。

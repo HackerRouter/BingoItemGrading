@@ -43,9 +43,9 @@ def cost_cv(
 MAX_DEPTH = 6
 
 
-# 熔炼类序列化器：这些不是「组装」，是「一进一出加时间」，
-# 成本里要含熔炉时间与燃料。
-SMELT_SERIALIZERS = ("minecraft:smelting", "minecraft:blasting")
+# 烹饪类序列化器：这些不是「组装」，是「一进一出加时间」，
+# 成本里要含烹饪时间；模型的时长、燃料与站点见 `gamedata.COOK_*`。
+SMELT_SERIALIZERS = tuple(gamedata.COOK_SECONDS)
 
 
 # 这些表不是结构：由玩家行为触发（出生奖励、钓鱼、猪灵以物易物、英雄赠礼）。

@@ -255,6 +255,64 @@ def test_smelt_fuel_is_a_selectable_consumable(ctx: CaseContext) -> None:
     assert "smelt:fuel:crimson_planks" not in fuel_ids  # 下界菌木不可燃
 
 
+def test_cooking_processes_have_their_own_time_and_station(ctx: CaseContext) -> None:
+    """blasting / smoking / campfire 各有工时与 `once` 站点；营火不烧燃料。"""
+    from bingo_grading import gamedata, units
+
+    built = actions.build(ctx, "minecraft:cooked_beef")
+    aset = built.actionset()
+    cooking = [
+        a
+        for a in aset.actions
+        if a.item == "minecraft:cooked_beef" and a.source == "smelt"
+    ]
+    by_cost = {round(a.cost, 6): a for a in cooking}
+    expected_costs = {
+        round(gamedata.SMELT_SECONDS / units.SECONDS_PER_TU, 6),
+        round(gamedata.SMOKE_SECONDS / units.SECONDS_PER_TU, 6),
+        round(gamedata.CAMPFIRE_COOK_SECONDS / units.SECONDS_PER_TU, 6),
+    }
+    assert set(by_cost) == expected_costs
+
+    def modes(action) -> dict[str, str]:
+        return {r.item: r.mode for r in action.requires}
+
+    assert modes(by_cost[round(gamedata.SMELT_SECONDS / units.SECONDS_PER_TU, 6)]) == {
+        "minecraft:beef": "per_use",
+        "capability:smelt_fuel": "per_use",
+    }
+    assert modes(by_cost[round(gamedata.SMOKE_SECONDS / units.SECONDS_PER_TU, 6)]) == {
+        "minecraft:beef": "per_use",
+        "capability:smelt_fuel": "per_use",
+        "minecraft:smoker": "once",
+    }
+    assert modes(
+        by_cost[round(gamedata.CAMPFIRE_COOK_SECONDS / units.SECONDS_PER_TU, 6)]
+    ) == {
+        "minecraft:beef": "per_use",
+        "minecraft:campfire": "once",
+    }
+    for station in ("minecraft:smoker", "minecraft:campfire"):
+        assert aset.by_item().get(station), f"{station} 站点没展开合成链"
+
+    gold = actions.build(ctx, "minecraft:gold_ingot").actionset()
+    blasting = [
+        a
+        for a in gold.actions
+        if a.item == "minecraft:gold_ingot"
+        and a.source == "smelt"
+        and any(r.item == "minecraft:blast_furnace" for r in a.requires)
+    ]
+    assert blasting, "blasting 配方没进图"
+    blast_cost = gamedata.BLAST_SECONDS / units.SECONDS_PER_TU
+    assert all(a.cost == pytest.approx(blast_cost) for a in blasting)
+    assert all(
+        {r.item: r.mode for r in a.requires}.get("minecraft:blast_furnace") == "once"
+        for a in blasting
+    )
+    assert gold.by_item().get("minecraft:blast_furnace"), "高炉站点没展开合成链"
+
+
 def test_craft_time_splits_hand_grid_and_table(ctx: CaseContext) -> None:
     """合成手工耗时按 2×2 / 3×3 分两档（实测 3.60s / 4.96s）。"""
     from bingo_grading import gamedata, units
