@@ -67,6 +67,13 @@ def build(
     # 实测 `copper_block` 因此从单件 6.65 TU 变成全库 20.09 TU。
     depth_of: dict[str, int] = {}
     once_caps: set[str] = set()
+    # 同一物品可以因「更浅深度重访」被再次展开（让依赖以更浅深度展开）。
+    # 记录 / 配方 / 变换的生成是幂等的（动作按 id 去重），但它们的**记账**
+    # （`uncovered`、`records`、`recorded`）不是——同一记录被处理 4 次就会
+    # 把 1 条缺口写成 4 条。这些输入只处理一次，重访只继续向下传深度。
+    seen_records: set[int] = set()
+    seen_conversions: set[tuple[str, int]] = set()
+    seen_transforms: set[str] = set()
 
     def visit(item: str, depth: int) -> None:
         if item in visiting:
@@ -88,6 +95,9 @@ def build(
                 _emit_construct(construct, ctx, result, visit, depth)
             # 2. 索引里的直接来源
             for record in by_item.get(item, ()):
+                if id(record) in seen_records:
+                    continue
+                seen_records.add(id(record))
                 result.recorded[record.item] += 1
                 covered_by_roadtrip = (
                     record.structure_set is not None
@@ -114,14 +124,19 @@ def build(
             # 3. 配方与熔炼
             conversions, layer = ctx.recipe_conversions(item, pack=pack)
             for position, conversion in enumerate(conversions):
-                action = _from_conversion(
-                    conversion, ctx, result, layer, position, pack
-                )
-                result.emit(action)
+                key = (item, position)
+                if key not in seen_conversions:
+                    seen_conversions.add(key)
+                    action = _from_conversion(
+                        conversion, ctx, result, layer, position, pack
+                    )
+                    result.emit(action)
                 for name, _ in conversion.inputs:
                     visit(name, depth + 1)
             # 4. 成片资源的浇铸/转换（黑曜石要这一条）
-            _transform_sources(item, ctx, result, once_caps, depth)
+            if item not in seen_transforms:
+                seen_transforms.add(item)
+                _transform_sources(item, ctx, result, once_caps, depth)
         finally:
             visiting.pop()
             depth_of[item] = min(depth_of.get(item, depth), depth)

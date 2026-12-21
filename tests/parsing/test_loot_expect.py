@@ -254,6 +254,61 @@ def test_alternatives_first_match(tmp_path: Path) -> None:
     assert "minecraft:leaves" not in bare.per_item
 
 
+def test_match_block_age_compares_against_mature_max(tmp_path: Path) -> None:
+    """`age` 条件真的比较最大值：pitcher_crop 的未成熟分支不该吃掉成熟分支。
+
+    以前 `age` 被当作恒成立，`alternatives` 第一条 `age=0` 就把份额吃光，
+    `blocks/pitcher_crop` 算成 `pitcher_pod` 而不是成熟植株的 `pitcher_plant`。
+    """
+
+    def branch(name: str, age: int) -> dict:
+        return item(
+            name,
+            condition={
+                "type": "minecraft:all_of",
+                "terms": [
+                    {
+                        "type": "minecraft:match_block",
+                        "blocks": "minecraft:pitcher_crop",
+                        "state": {"age": str(age)},
+                    },
+                    {
+                        "type": "minecraft:match_block",
+                        "blocks": "minecraft:pitcher_crop",
+                        "state": {"half": "lower"},
+                    },
+                ],
+            },
+        )
+
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "blocks/pitcher_crop": {
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            {
+                                "type": "minecraft:alternatives",
+                                "children": [
+                                    branch("minecraft:pitcher_pod", 0),
+                                    branch("minecraft:pitcher_pod", 3),
+                                    branch("minecraft:pitcher_plant", 4),
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    result = expect("minecraft:blocks/pitcher_crop", load([pack]))
+    assert result.per_item == {"minecraft:pitcher_plant": 1.0}
+    assert "policy:age=4" in result.assumptions
+
+
+
 def test_group_gives_all_children(tmp_path: Path) -> None:
     pack = write_pack(
         tmp_path / "pack",

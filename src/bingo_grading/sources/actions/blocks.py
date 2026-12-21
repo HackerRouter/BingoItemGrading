@@ -136,11 +136,12 @@ def _block(
             result.emit(action)
         return None
     # 作物方块：不自然生成，四条挖掘模型全返回 None。真实来源是「种子种下去」。
-    # 放在四条模型之前：发一条就 return，不给后面留重复的无效尝试。
+    # 放在四条模型之前：不论 plant_crop 有没有造出动作都到此为止——
+    # 自种不增产（表不含目标）时继续落进挖掘模型，只会每条记录再记一批
+    # 无关的「缺方块密度与暴露」。
     if block in gamedata.CROP_SEEDS:
-        made_crop = plant_crop(record, ctx, result)
-        if made_crop:
-            return None
+        plant_crop(record, ctx, result)
+        return None
     block_dimension = ctx.block_dimension(block)
     exposure_state = ctx.exposure_state(block, dimension=block_dimension)
     entries = float(record.yield_per_trigger or 1.0)

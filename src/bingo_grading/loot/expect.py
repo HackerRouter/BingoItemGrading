@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 from datapack_canon.pack.loot import Entry, Table, local_id, normalize_table
 
+from .. import gamedata
 from ..enchantments import DEFAULT_TRIALS, levels_sampler
 from .tables import LootTableSet
 
@@ -251,7 +252,17 @@ def _match_block_probability(node: dict, ctx: _Ctx) -> float:
     if not isinstance(state, dict) or not state:
         # 只限定了方块种类（`blocks`），没限定状态：采的就是它，成立。
         return 1.0
+    block = node.get("blocks")
+    max_age = gamedata.CROP_MAX_AGE.get(block) if isinstance(block, str) else None
     for key, value in state.items():
+        if str(key) == MATCH_BLOCK_AGE_KEY and max_age is not None:
+            # `age` 按**成熟（最大 age）**处理，并且真的和当前值比较：
+            # `pitcher_crop` 的 `age=0..4` 是五个互斥分支，全按成立的话第一条
+            # 就把份额吃光，整张表会算成 pod 而不是成熟植株的 pitcher_plant。
+            if str(value) != str(max_age):
+                return 0.0
+            ctx.assume(f"policy:{MATCH_BLOCK_AGE_KEY}={max_age}")
+            continue
         assumed = MATCH_BLOCK_ASSUMED_STATE.get(str(key))
         if assumed is None:
             if str(key) == MATCH_BLOCK_AGE_KEY:
@@ -282,7 +293,9 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
     if kind == "minecraft:alternative":
         kind = "minecraft:any_of"
     elif kind == "minecraft:block_state_property":
-        return _match_block_probability({"state": node.get("properties")}, ctx)
+        return _match_block_probability(
+            {"state": node.get("properties"), "blocks": node.get("block")}, ctx
+        )
     elif kind == "minecraft:random_chance_with_looting":
         chance = node.get("chance")
         ctx.assume("looting bonus assumed at enchantment level 0")

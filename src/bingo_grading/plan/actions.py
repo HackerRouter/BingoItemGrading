@@ -127,6 +127,11 @@ ACTION_KINDS: tuple[ActionKind, ...] = (
         "鸡下一次蛋有冷却（5–10 分钟），不能下半个。",
     ),
     ActionKind(
+        "shed",
+        True,
+        "犰狳每 5–10 分钟褪一次鳞甲，不能算半个周期。",
+    ),
+    ActionKind(
         "bucket",
         True,
         "舀一桶液体是一次动作（`bucket:lava@lake` 一趟舀 10 桶）。",

@@ -13,9 +13,10 @@ from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import index as source_index
 from bingo_grading.sources import template_items
 
-from .capabilities import _ensure_capability, _ensure_travel
+from .capabilities import _ensure_access, _ensure_capability, _ensure_travel
 from .common import (
     BINDING_PREFIX,
+    DIMENSION_ACCESS,
     NodeTable,
     _gadget_for,
     _is_non_structure,
@@ -41,7 +42,7 @@ def _loot(
     if not structure:
         node = _node_table(record.subject)
         if node is not None:
-            return _node_source(record, ctx, result, node)
+            return _node_source(record, ctx, result, node, once_caps)
         if _gadget_for(record.subject) is not None:
             # 代码里直接塞进结构的物品（末地船的鞘翅挂在展示框里）。`GADGET_SOURCES`
             # 有登记，但还没有生成动作的路径——记账，不静默跳过。
@@ -194,11 +195,26 @@ def _binding_items(
     return None
 
 
+def _nearest_mob_biome(ctx: CaseContext, mob: str):
+    """`mob_spawn` 里该生物出现的群系中，到达成本最低的一处。"""
+    best = None
+    for biome, _weight, _total, _category in ctx.biome_spawn_weights(mob):
+        found = ctx.biome_search_cost(biome)
+        if found is None:
+            continue
+        travel, dimension = found
+        if best is None or travel.value < best[1].value:
+            best = (biome, travel, dimension)
+    return best
+
+
+
 def _node_source(
     record: source_index.SourceRecord,
     ctx: CaseContext,
     result: GraphActions,
     node: NodeTable,
+    once_caps: set[str],
 ) -> Action | None:
     """节点型来源：满足 `node.once` 之后反复触发，每次给一份整表期望。
 
@@ -231,13 +247,30 @@ def _node_source(
     # `build()` 末尾按 `missing_prereqs` 补齐时又会把 `capability:` 排除，
     # 于是 `capability:adult_sniffer` 这类状态永远不会有产出动作，
     # 整条来源在分层时被判 `no_rule` 丢掉。
+    # `node.ensure` 是同样需要显式 visit 的合成物品（`minecraft:brush`）：
+    # 它不在来源索引里，建图末尾的补齐循环也只看有记录的物品。
     #
-    # **只展开 capability**：普通物品（如 `turtle_egg`）由补齐循环处理，
+    # **只展开 capability 与 ensure**：普通物品（如 `turtle_egg`）由补齐循环处理，
     # 在这里 visit 会把「同表能产出该物品」的情况也拉进来（钓鱼能钓到钓鱼竿），
     # 凭空给节点表加一条无前置的动作。
     for name in node.once:
-        if name.startswith("capability:") and result.visit is not None:
+        if result.visit is not None and (
+            name.startswith("capability:") or name in node.ensure
+        ):
             result.visit(name, 1)
+    overhead: list[tuple[str, float]] = []
+    travel_note = ""
+    if node.biome_mob:
+        found = _nearest_mob_biome(ctx, node.biome_mob)
+        if found is not None:
+            biome, travel, dimension = found
+            overhead.append((f"reach:biome:{_short(biome)}", travel.value))
+            travel_note = f"；{travel.detail}"
+            access = DIMENSION_ACCESS.get(dimension)
+            if access is not None:
+                resolved = _ensure_access(ctx, result, once_caps, dimension, access)
+                if resolved is not None:
+                    requires.append(Requirement(resolved, 1.0, MODE_ONCE))
     # 「钓上来的垃圾里有钓鱼竿」这类：表本身能产出 node 的前置物品，
     # 于是动作既要求又生产同一个物品，`Action` 会判为自相矛盾。
     # 语义上这是真实的循环（手里有钓鱼竿才钓得到第二把），但前置本来就
@@ -249,8 +282,9 @@ def _node_source(
         cost=seconds(node.seconds) / per_item,
         yields={actual_item: 1.0},
         requires=tuple(requires),
+        overhead=tuple(overhead),
         label=(
-            f"{node.note}（每次给 {per_item:.3f} 个 {_short(actual_item)}，"
+            f"{node.note}{travel_note}（每次给 {per_item:.3f} 个 {_short(actual_item)}，"
             f"凑 1 个要 {1.0 / per_item:.1f} 次）"
         ),
         source=f"loot_expectation:{record.subject}",

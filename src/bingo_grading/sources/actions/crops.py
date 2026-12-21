@@ -45,17 +45,18 @@ def plant_crop(
     if seed is None:
         return 0
     got = ctx.loot_per_chest_all(crop)
-    per_item = 0.0
-    if got is not None:
-        per_item = float(got[0].get(record.item, 0.0))
-    if per_item <= 0:
-        # 有些作物表的期望算不出来：`minecraft:blocks/pitcher_plant` 用的是
-        # `match_block` 条件（判断方块是不是成熟植株），`loot/expect.py` 还不认
-        # 这个条件类型，于是 `per_trigger_expected` 是空表。
-        # 退化口径：**成熟作物收 1 个自己**——这不是拍的数，是这张表的实际语义。
-        # 记账留着，免得「期望缺失」被当成「有数据」。
+    if got is None:
+        # 表存在但没有算出来的期望：退化口径（每株收 1 个自己）并记账。
         result.uncovered[f"期望缺失按每株 1 个:{crop}"] += 1
         per_item = 1.0
+    else:
+        per_item = float(got[0].get(record.item, 0.0))
+        if per_item <= 0:
+            # 表已算出期望、只是成熟植株不掉这件（`pitcher_crop` 成熟掉的是
+            # `pitcher_plant`，未成熟的 pod 记录不构成可增产的种植来源）。
+            # 不能再按「每株 1 个」兜底造动作。
+            result.uncovered[f"该作物成熟不产:{record.item}"] += 1
+            return 0
 
     # 胡萝卜、马铃薯这类**拿自己当种子**：一株投入 1 个、收 per_item 个，
     # 真正多出来的是 `per_item - 1`。写成 `yields` 与 `requires` 同时含该物品

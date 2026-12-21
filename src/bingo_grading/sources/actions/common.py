@@ -58,6 +58,7 @@ NON_STRUCTURE_TABLES = (
     "gameplay/turtle_grow",
     "gameplay/sniffer_digging",
     "gameplay/chicken_lay",
+    "gameplay/armadillo_shed",
     "brush/armadillo",
 )
 
@@ -78,6 +79,14 @@ class NodeTable:
     once: tuple[str, ...] = ()
     per_use: tuple[tuple[str, float], ...] = ()
     note: str = ""
+    # `once` 里需要在动作图里显式展开的物品（合成品，不在来源索引里）。
+    # 与 `capability:` 的区别：普通物品通常交给建图末尾的补齐循环，但那个
+    # 循环只看「有来源记录」的物品；`minecraft:brush` 这种只在配方里的物品
+    # 不会自己出现，不显式 visit 就会变成 `missing_prereqs`。
+    ensure: tuple[str, ...] = ()
+    # 节点靠群系刷出的生物触发时（犰狳）：用 `mob_spawn` 找最近的群系，
+    # 行程计入一次性 `overhead`（`reach:biome:<群系>`，重复取用只付一次）。
+    biome_mob: str | None = None
 
 
 
@@ -139,7 +148,17 @@ NODE_TABLES = (
         "brush/armadillo",
         "brush",
         gamedata.SUSPICIOUS_SECONDS,
-        note="用刷子梳理犰狳，它会蜕下 1 个鳞甲（不含找犰狳的路程）",
+        once=("minecraft:brush",),
+        note="用刷子梳理犰狳，它会蜕下 1 个鳞甲",
+        ensure=("minecraft:brush",),
+        biome_mob="minecraft:armadillo",
+    ),
+    NodeTable(
+        "gameplay/armadillo_shed",
+        "shed",
+        gamedata.ARMADILLO_SHED_SECONDS,
+        note="成年犰狳每 5–10 分钟自动褪下 1 个鳞甲",
+        biome_mob="minecraft:armadillo",
     ),
     NodeTable(
         "chests/spawn_bonus_chest",

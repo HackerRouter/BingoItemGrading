@@ -102,6 +102,53 @@ def test_dungeon_is_reachable_as_a_feature(ctx: CaseContext) -> None:
     assert travel[0].source == "structure_search"
 
 
+def test_crop_maturity_and_self_seed_gaps(ctx: CaseContext) -> None:
+    """作物成熟（pitcher_crop）不再按未成熟分支算，也不落到挖掘模型记缺口。"""
+    built = actions.build(ctx, "minecraft:pitcher_plant")
+    aset = built.actionset()
+    # 成熟植株掉 pitcher_plant：种植路线存在
+    assert any(
+        a.action_id.startswith("plant:pitcher_plant:pitcher_crop")
+        for a in aset.actions
+    )
+    # pitcher_crop 的 pod 记录（age 0–3）不是成熟产物，不再造出 plant:pitcher_pod
+    assert not any(
+        a.item == "minecraft:pitcher_pod" and a.action_id.startswith("plant:")
+        for a in aset.actions
+    )
+    # 作物方块四条挖掘模型不适用，不应再记「缺方块密度与暴露」
+    assert not any(
+        "pitcher_crop" in key and key.startswith("缺方块密度与暴露")
+        for key in built.uncovered
+    )
+    assert any(
+        key == "该作物成熟不产:minecraft:pitcher_pod" for key in built.uncovered
+    )
+
+
+def test_armadillo_shed_and_brush_routes(ctx: CaseContext) -> None:
+    """犰狳：自动褪甲是独立节点，刷子路线要挂刷子与群系行程。"""
+    built = actions.build(ctx, "minecraft:armadillo_scute")
+    aset = built.actionset()
+    by_id = {a.action_id: a for a in aset.actions}
+    brush = by_id["brush:armadillo_scute:brush/armadillo"]
+    assert any(
+        req.item == "minecraft:brush" and req.mode == "once"
+        for req in brush.requires
+    )
+    assert any(name.startswith("reach:biome:") for name, _ in brush.overhead)
+    shed = by_id["shed:armadillo_scute:armadillo_shed"]
+    assert shed.cost == pytest.approx(450.0)
+    assert not any(
+        key.startswith("表未映射到结构集合:minecraft:gameplay/armadillo_shed")
+        for key in built.uncovered
+    )
+    solved = solve(aset, "minecraft:armadillo_scute", 1.0)
+    assert solved.plan.feasible
+    assert solved.plan.cost > 6.4  # 刷子 + 行程不是免费
+
+
+
 def test_node_sources_are_wired(ctx: CaseContext) -> None:
     """钓鱼/猪灵/英雄赠礼都以一个节点为前置接进图，不再算「未建模」。"""
     fishing = [
