@@ -13,10 +13,9 @@ from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import index as source_index
 from bingo_grading.sources import template_items
 
-from .capabilities import _ensure_access, _ensure_capability, _ensure_travel
+from .capabilities import _ensure_capability, _ensure_travel
 from .common import (
     BINDING_PREFIX,
-    DIMENSION_ACCESS,
     NodeTable,
     _gadget_for,
     _is_non_structure,
@@ -195,19 +194,6 @@ def _binding_items(
     return None
 
 
-def _nearest_mob_biome(ctx: CaseContext, mob: str):
-    """`mob_spawn` 里该生物出现的群系中，到达成本最低的一处。"""
-    best = None
-    for biome, _weight, _total, _category in ctx.biome_spawn_weights(mob):
-        found = ctx.biome_search_cost(biome)
-        if found is None:
-            continue
-        travel, dimension = found
-        if best is None or travel.value < best[1].value:
-            best = (biome, travel, dimension)
-    return best
-
-
 
 def _node_source(
     record: source_index.SourceRecord,
@@ -260,17 +246,12 @@ def _node_source(
             result.visit(name, 1)
     overhead: list[tuple[str, float]] = []
     travel_note = ""
-    if node.biome_mob:
-        found = _nearest_mob_biome(ctx, node.biome_mob)
+    if node.mob_search:
+        found = ctx.mob_search_cost(node.mob_search)
         if found is not None:
-            biome, travel, dimension = found
-            overhead.append((f"reach:biome:{_short(biome)}", travel.value))
-            travel_note = f"；{travel.detail}"
-            access = DIMENSION_ACCESS.get(dimension)
-            if access is not None:
-                resolved = _ensure_access(ctx, result, once_caps, dimension, access)
-                if resolved is not None:
-                    requires.append(Requirement(resolved, 1.0, MODE_ONCE))
+            travel, density = found
+            overhead.append((f"reach:mob:{_short(node.mob_search)}", travel.value))
+            travel_note = f"；{travel.detail}（{density.detail}）"
     # 「钓上来的垃圾里有钓鱼竿」这类：表本身能产出 node 的前置物品，
     # 于是动作既要求又生产同一个物品，`Action` 会判为自相矛盾。
     # 语义上这是真实的循环（手里有钓鱼竿才钓得到第二把），但前置本来就

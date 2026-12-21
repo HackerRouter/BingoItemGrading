@@ -66,6 +66,7 @@
 | `src/bingo_grading/gamedata.py::PROBABILITY_ROWS` | 8 条路线概率（原 `probabilities.toml` 已并入） |
 | `data/knowledge/routes.toml` | 地下方块、地下结构前缀、维度关键词的分类清单 |
 | `data/knowledge/structure_sets.toml` | 只放**推不出来**的结构知识：模板目录别名、feature 集合的变体、上游未记录归属的箱子表、结构体积/顶层 y/藏宝图。三张映射表由 `bg data ingest` 派生到 `data/stats/<pack>/structure_sets.json`。清单见 [`structure-registration.md`](../data/structure-registration.md) |
+| `data/knowledge/anchors.json` | 路线锚点清单：`tests/invariants/test_route_anchors.py` 读取它做数据驱动回归；`bg audit` 刷新候选并报告漂移 |
 
 ### 代码内常量（按流程层找入口）
 

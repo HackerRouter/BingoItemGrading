@@ -1,0 +1,654 @@
+{
+  "schema": 1,
+  "note": "路线锚点清单：tests/invariants/test_route_anchors.py 读取本文件；bg audit 刷新候选并报告漂移。新增锚点 = 在 anchors 里加一行；expect.route 为 null 表示预期不可行。",
+  "anchors": [
+    {
+      "item": "minecraft:acacia_log",
+      "kind": "mechanism",
+      "why": "流浪商人报价只挂自己的遭遇节点，不能借村庄行程。",
+      "expect": {
+        "route": "mine:surface:acacia_log",
+        "whole_cost_tu": 4.8334
+      }
+    },
+    {
+      "item": "minecraft:amethyst_shard",
+      "kind": "mechanism",
+      "why": "紫水晶洞按每洞成熟簇算产量，远便宜于散点模型。",
+      "expect": {
+        "route": "mine:geode:amethyst_cluster",
+        "whole_cost_tu": 148.9943
+      }
+    },
+    {
+      "item": "minecraft:ancient_debris",
+      "kind": "mechanism",
+      "why": "实测埋着，走矿道挖掘并挂下界访问；不由二维搜索定价。",
+      "expect": {
+        "route": "loot:nether_complexes",
+        "whole_cost_tu": 223.0338
+      }
+    },
+    {
+      "item": "minecraft:armadillo_scute",
+      "kind": "mechanism",
+      "why": "刷子立即掉鳞甲，自动褪甲是独立的定时节点。",
+      "expect": {
+        "route": "brush:armadillo_scute:brush/armadillo",
+        "whole_cost_tu": 148.2483
+      }
+    },
+    {
+      "item": "minecraft:arrow",
+      "kind": "fixture",
+      "why": "陶罐表要并入试炼大厅的一趟行程，箭的产出才算全。",
+      "expect": {
+        "route": "craft:arrow#0",
+        "whole_cost_tu": 17.6742
+      }
+    },
+    {
+      "item": "minecraft:axolotl_bucket",
+      "kind": "mechanism",
+      "why": "美西螈只在繁茂洞穴周期刷怪，走群系等待而非地表水面。",
+      "expect": {
+        "route": "scoop_spawn:axolotl_bucket:axolotl:lush_caves",
+        "whole_cost_tu": 110.7988
+      }
+    },
+    {
+      "item": "minecraft:beetroot_seeds",
+      "kind": "mechanism",
+      "why": "村庄战利品表整次/均摊 5.5×。",
+      "expect": {
+        "route": "loot:villages",
+        "whole_cost_tu": 57.8171
+      }
+    },
+    {
+      "item": "minecraft:bell",
+      "kind": "fixture",
+      "why": "铁匠交易共享报价组要按职业展开，缺报价要记账。",
+      "expect": {
+        "route": "mine:vein:bell",
+        "whole_cost_tu": 32.8531
+      }
+    },
+    {
+      "item": "minecraft:blaze_rod",
+      "kind": "mechanism",
+      "why": "烈焰人没有自然密度时退回下界要塞刷怪笼，容量无限。",
+      "expect": {
+        "route": "spawner:blaze_rod:blaze:nether_complexes",
+        "whole_cost_tu": 250.2726
+      }
+    },
+    {
+      "item": "minecraft:bone",
+      "kind": "fixture",
+      "why": "骨头的钓鱼来源要挂钓鱼竿前置，不能漏接节点。",
+      "expect": {
+        "route": "roam:bone:parched:desert",
+        "whole_cost_tu": 62.1842
+      }
+    },
+    {
+      "item": "minecraft:bone_meal",
+      "kind": "mechanism",
+      "why": "堆肥桶村庄路线整次/均摊 5.4×。",
+      "expect": {
+        "route": "loot_block:composter:villages",
+        "whole_cost_tu": 43.6478
+      }
+    },
+    {
+      "item": "minecraft:book",
+      "kind": "fixture",
+      "why": "书要能走钓鱼与猪灵交易，附魔书节点不能丢。",
+      "expect": {
+        "route": "loot_block:bookshelf:villages",
+        "whole_cost_tu": 43.9853
+      }
+    },
+    {
+      "item": "minecraft:bread",
+      "kind": "mechanism",
+      "why": "村民交易固定行程，整次/均摊差 29×。",
+      "expect": {
+        "route": "trade:farmer/1:bread:farmer/1/emerald_bread",
+        "whole_cost_tu": 45.2742
+      }
+    },
+    {
+      "item": "minecraft:breeze_rod",
+      "kind": "mechanism",
+      "why": "试炼刷怪笼首轮有限，冷却后才是无限容量。",
+      "expect": {
+        "route": "spawner:breeze_rod:breeze:trial_chambers",
+        "whole_cost_tu": 128.2821
+      }
+    },
+    {
+      "item": "minecraft:bucket",
+      "kind": "fixture",
+      "why": "地牢没有结构密度时入场行程要退回挖矿道搜索。",
+      "expect": {
+        "route": "craft:bucket#0",
+        "whole_cost_tu": 47.0698
+      }
+    },
+    {
+      "item": "minecraft:clay",
+      "kind": "mechanism",
+      "why": "粘土方块要精准采集；地表与洞穴路线带附魔前置。",
+      "expect": {
+        "route": "craft:clay#0",
+        "whole_cost_tu": 5.1682
+      }
+    },
+    {
+      "item": "minecraft:closed_eyeblossom",
+      "kind": "fixture",
+      "why": "盆栽与自然方块两主体，走采集路线。",
+      "expect": {
+        "route": "mine:vein:closed_eyeblossom",
+        "whole_cost_tu": 13.6514
+      }
+    },
+    {
+      "item": "minecraft:coal",
+      "kind": "regression",
+      "why": "煤矿石同时有挖矿与结构来源，顺序改动不能吞掉一条。",
+      "expect": {
+        "route": "mine:cave:coal_ore",
+        "whole_cost_tu": 17.3205
+      }
+    },
+    {
+      "item": "minecraft:coal_block",
+      "kind": "regression",
+      "why": "没有世界生成的压缩方块不能凭空多出散点采集路线。",
+      "expect": {
+        "route": "craft:coal_block#0",
+        "whole_cost_tu": 47.7634
+      }
+    },
+    {
+      "item": "minecraft:coast_armor_trim_smithing_template",
+      "kind": "mechanism",
+      "why": "海岸纹饰模板来自沉船三张表，并成同一趟沉船。",
+      "expect": {
+        "route": "loot:shipwrecks",
+        "whole_cost_tu": 104.4484
+      }
+    },
+    {
+      "item": "minecraft:cod_bucket",
+      "kind": "mechanism",
+      "why": "舀鱼与渔夫交易共用一趟村庄；空桶按 per_use 计费。",
+      "expect": {
+        "route": "trade:fisherman/1:cod_bucket:fisherman/1/emerald_cod_bucket",
+        "whole_cost_tu": 49.5516
+      }
+    },
+    {
+      "item": "minecraft:cooked_chicken",
+      "kind": "mechanism",
+      "why": "生物掉落的熟食要挂打火石前置（击杀带点燃）。",
+      "expect": {
+        "route": "craft:cooked_chicken#1",
+        "whole_cost_tu": 19.6049
+      }
+    },
+    {
+      "item": "minecraft:cookie",
+      "kind": "mechanism",
+      "why": "合成原料按整次买，整次/均摊差 14×。",
+      "expect": {
+        "route": "craft:cookie#0",
+        "whole_cost_tu": 45.8394
+      }
+    },
+    {
+      "item": "minecraft:creeper_head",
+      "kind": "regression",
+      "why": "闪电苦力怕头颅不建模成普通掉落，只保留不可达占位。",
+      "expect": {
+        "route": null,
+        "whole_cost_tu": null
+      }
+    },
+    {
+      "item": "minecraft:desert_village_map",
+      "kind": "mechanism",
+      "why": "制图师交易按职业等级与绿宝石价展开。",
+      "expect": {
+        "route": "trade:cartographer/2:desert_village_map:cartographer/2/emerald_and_compass_village_desert_map",
+        "whole_cost_tu": 584.2275
+      }
+    },
+    {
+      "item": "minecraft:diamond_helmet",
+      "kind": "regression",
+      "why": "钻石装备走合成链，不被交易路线错误吞并。",
+      "expect": {
+        "route": "craft:diamond_helmet#0",
+        "whole_cost_tu": 148.98
+      }
+    },
+    {
+      "item": "minecraft:disc_fragment_5",
+      "kind": "mechanism",
+      "why": "古代城市一趟开箱，唱片碎片均摊低但整次高 12.6×。",
+      "expect": {
+        "route": "loot:ancient_cities",
+        "whole_cost_tu": 2927.7772
+      }
+    },
+    {
+      "item": "minecraft:dragon_egg",
+      "kind": "mechanism",
+      "why": "末影龙掉落与龙蛋方块两主体；按打赢一场龙的成本。",
+      "expect": {
+        "route": "dragon:egg",
+        "whole_cost_tu": 1518.8231
+      }
+    },
+    {
+      "item": "minecraft:echo_shard",
+      "kind": "mechanism",
+      "why": "古代城市一趟开箱，回响碎片整次/均摊 12.6×。",
+      "expect": {
+        "route": "loot:ancient_cities",
+        "whole_cost_tu": 2927.7772
+      }
+    },
+    {
+      "item": "minecraft:elytra",
+      "kind": "mechanism",
+      "why": "末地城外岛要付虚空行程，整次按趟向上取整。",
+      "expect": {
+        "route": "loot:end_cities",
+        "whole_cost_tu": 1683.6068
+      }
+    },
+    {
+      "item": "minecraft:emerald",
+      "kind": "mechanism",
+      "why": "绿宝石均摊走试炼大厅捷径，整次必须给出实际跑一趟的成本。",
+      "expect": {
+        "route": "trade:mason/1:emerald:mason/1/clay_ball_emerald",
+        "whole_cost_tu": 45.2742
+      }
+    },
+    {
+      "item": "minecraft:ender_eye",
+      "kind": "mechanism",
+      "why": "末影之眼按整次递归计价（末影珍珠 + 烈焰粉）。",
+      "expect": {
+        "route": "craft:ender_eye#0",
+        "whole_cost_tu": 302.9475
+      }
+    },
+    {
+      "item": "minecraft:ender_pearl",
+      "kind": "mechanism",
+      "why": "末影珍珠按群系与交易等级选择最优来源。",
+      "expect": {
+        "route": "roam:ender_pearl:enderman:warped_forest",
+        "whole_cost_tu": 203.5668
+      }
+    },
+    {
+      "item": "minecraft:eye_armor_trim_smithing_template",
+      "kind": "mechanism",
+      "why": "末地之眼纹饰模板来自要塞走廊与图书馆；整次/均摊 3.8×。",
+      "expect": {
+        "route": "loot:strongholds",
+        "whole_cost_tu": 289.335
+      }
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "kind": "mechanism",
+      "why": "废弃传送门一趟出金粒，整次/均摊 12.5×。",
+      "expect": {
+        "route": "loot:ruined_portals",
+        "whole_cost_tu": 35.0159
+      }
+    },
+    {
+      "item": "minecraft:heart_of_the_sea",
+      "kind": "mechanism",
+      "why": "旧版本缺新物品时不能把不存在的物品当前置。",
+      "expect": {
+        "route": "loot:buried_treasures",
+        "whole_cost_tu": 103.6275
+      }
+    },
+    {
+      "item": "minecraft:heavy_core",
+      "kind": "mechanism",
+      "why": "沉重核心来自试炼大厅战利品表与方块两种主体。",
+      "expect": {
+        "route": "loot:trial_chambers",
+        "whole_cost_tu": 1210.1636
+      }
+    },
+    {
+      "item": "minecraft:iron_bars",
+      "kind": "mechanism",
+      "why": "铁栏杆合成整次/均摊 9.65×。",
+      "expect": {
+        "route": "craft:iron_bars#0",
+        "whole_cost_tu": 37.1859
+      }
+    },
+    {
+      "item": "minecraft:iron_ingot",
+      "kind": "mechanism",
+      "why": "接上箱子与生物掉落后要明显便宜于纯挖矿。",
+      "expect": {
+        "route": "kill:iron_ingot:iron_golem",
+        "whole_cost_tu": 42.1098
+      }
+    },
+    {
+      "item": "minecraft:iron_nugget",
+      "kind": "mechanism",
+      "why": "废弃传送门开箱同时出铁粒与金粒，整次/均摊差 24×。",
+      "expect": {
+        "route": "loot:ruined_portals",
+        "whole_cost_tu": 35.0159
+      }
+    },
+    {
+      "item": "minecraft:iron_pickaxe",
+      "kind": "mechanism",
+      "why": "铁镐是金矿/钻石矿等挖矿路线的 once 工具前置，三铁锭 + 两木棍配方链。",
+      "expect": {
+        "route": "craft:iron_pickaxe#0",
+        "whole_cost_tu": 50.7007
+      }
+    },
+    {
+      "item": "minecraft:map",
+      "kind": "mechanism",
+      "why": "制图师 1 级地图交易按等级展开，不能混用高阶报价。",
+      "expect": {
+        "route": "trade:cartographer/1:map:cartographer/1/emerald_map",
+        "whole_cost_tu": 58.1063
+      }
+    },
+    {
+      "item": "minecraft:melon_slice",
+      "kind": "regression",
+      "why": "西瓜有 9:1 配方但自然生成，采集路线要保留。",
+      "expect": {
+        "route": "mine:vein:melon",
+        "whole_cost_tu": 5.3944
+      }
+    },
+    {
+      "item": "minecraft:music_disc_tears",
+      "kind": "mechanism",
+      "why": "恶魂唱片走特殊反弹火球场景，不按普通掉落期望。",
+      "expect": {
+        "route": "roam:music_disc_tears:ghast:soul_sand_valley",
+        "whole_cost_tu": 192.8306
+      }
+    },
+    {
+      "item": "minecraft:netherite_upgrade_smithing_template",
+      "kind": "mechanism",
+      "why": "4 张堡垒箱表并成同一趟下界复杂结构（跨表来源主体 ≥ 2）。",
+      "expect": {
+        "route": "loot:nether_complexes",
+        "whole_cost_tu": 223.0338
+      }
+    },
+    {
+      "item": "minecraft:ochre_froglight",
+      "kind": "mechanism",
+      "why": "蛙明灯要对应变种青蛙与下界访问，不能由岩浆怪普通掉落。",
+      "expect": {
+        "route": "special:ochre_froglight:frog:magma_cube",
+        "whole_cost_tu": 1493.3533
+      }
+    },
+    {
+      "item": "minecraft:orange_concrete",
+      "kind": "mechanism",
+      "why": "混凝土粉末遇水固化走约定变换，水源自己要有动作。",
+      "expect": {
+        "route": "transmute:orange_concrete:orange_concrete_powder",
+        "whole_cost_tu": 11.859
+      }
+    },
+    {
+      "item": "minecraft:oxidized_copper_door",
+      "kind": "mechanism",
+      "why": "打蜡铜门可用斧刮蜡，工具要展开成具体物品。",
+      "expect": {
+        "route": "transmute:oxidized_copper_door:waxed_oxidized_copper_door",
+        "whole_cost_tu": 141.732
+      }
+    },
+    {
+      "item": "minecraft:pitcher_plant",
+      "kind": "mechanism",
+      "why": "成熟作物按 age 上限取产物，不落回挖掘模型。",
+      "expect": {
+        "route": "plant:pitcher_plant:pitcher_crop:bonemeal",
+        "whole_cost_tu": 4755.9848
+      }
+    },
+    {
+      "item": "minecraft:pitcher_pod",
+      "kind": "mechanism",
+      "why": "未成熟猪笼草不产豆，现值只剩嗅探兽挖掘路线。",
+      "expect": {
+        "route": "dig:pitcher_pod:sniffer_digging",
+        "whole_cost_tu": 4696.962
+      }
+    },
+    {
+      "item": "minecraft:poppy",
+      "kind": "fixture",
+      "why": "英雄赠礼节点挂英雄能力，不可达要如实标出。",
+      "expect": {
+        "route": "mine:vein:poppy",
+        "whole_cost_tu": 15.3689
+      }
+    },
+    {
+      "item": "minecraft:potato",
+      "kind": "mechanism",
+      "why": "骨粉催熟土豆，整次/均摊差 25×。",
+      "expect": {
+        "route": "plant:potato:potatoes:bonemeal",
+        "whole_cost_tu": 51.7728
+      }
+    },
+    {
+      "item": "minecraft:potion",
+      "kind": "regression",
+      "why": "药水自引用配方不能生成 A←A 动作，要记账。",
+      "expect": {
+        "route": "loot:buried_treasures",
+        "whole_cost_tu": 103.6275
+      }
+    },
+    {
+      "item": "minecraft:quartz",
+      "kind": "mechanism",
+      "why": "下界石英矿的洞穴与矿道路线都要挂维度访问能力。",
+      "expect": {
+        "route": "loot_block:nether_quartz_ore:ruined_portals",
+        "whole_cost_tu": 47.0274
+      }
+    },
+    {
+      "item": "minecraft:rail",
+      "kind": "mechanism",
+      "why": "铁轨合成整次/均摊 8×。",
+      "expect": {
+        "route": "craft:rail#0",
+        "whole_cost_tu": 37.3102
+      }
+    },
+    {
+      "item": "minecraft:raw_gold",
+      "kind": "mechanism",
+      "why": "挖矿动作的镐是 once 前置；精准采集按方块需求挂能力。",
+      "expect": {
+        "route": "mine:cave:gold_ore",
+        "whole_cost_tu": 63.957
+      }
+    },
+    {
+      "item": "minecraft:raw_iron",
+      "kind": "regression",
+      "why": "同一方块动作服务两件物品；来源不随 max_depth 变。",
+      "expect": {
+        "route": "loot_block:iron_ore:ocean_ruins@raw_iron",
+        "whole_cost_tu": 65.6741
+      }
+    },
+    {
+      "item": "minecraft:redstone",
+      "kind": "mechanism",
+      "why": "地牢箱子与挖矿等多条来源并存，交易路线也要有。",
+      "expect": {
+        "route": "trade:cleric/1:redstone:cleric/1/emerald_redstone",
+        "whole_cost_tu": 45.2742
+      }
+    },
+    {
+      "item": "minecraft:sculk_catalyst",
+      "kind": "mechanism",
+      "why": "古代城市一趟出幽匿催发体，整次/均摊 4.7×。",
+      "expect": {
+        "route": "loot:ancient_cities",
+        "whole_cost_tu": 2927.7772
+      }
+    },
+    {
+      "item": "minecraft:sniffer_egg",
+      "kind": "mechanism",
+      "why": "暖海废墟可疑方块与嗅探兽蛋方块两主体。",
+      "expect": {
+        "route": "brush:sniffer_egg:ocean_ruin_warm",
+        "whole_cost_tu": 136.962
+      }
+    },
+    {
+      "item": "minecraft:snout_armor_trim_smithing_template",
+      "kind": "mechanism",
+      "why": "猪鼻纹饰模板来自 4 张堡垒箱表，并成同一趟下界复杂结构。",
+      "expect": {
+        "route": "loot:nether_complexes",
+        "whole_cost_tu": 289.7757
+      }
+    },
+    {
+      "item": "minecraft:spider_eye",
+      "kind": "regression",
+      "why": "废弃传送门的刷怪笼是误采，不能进蜘蛛眼来源。",
+      "expect": {
+        "route": "spawner:spider_eye:spider:trial_chambers",
+        "whole_cost_tu": 133.9995
+      }
+    },
+    {
+      "item": "minecraft:stone",
+      "kind": "fixture",
+      "why": "熔炼燃料是可选消耗品；原木不可燃。",
+      "expect": {
+        "route": "smelt:stone#0",
+        "whole_cost_tu": 24.5397
+      }
+    },
+    {
+      "item": "minecraft:stone_brick_wall",
+      "kind": "fixture",
+      "why": "合成手工耗时按 2×2 与 3×3 分档。",
+      "expect": {
+        "route": "craft:stone_brick_wall#0",
+        "whole_cost_tu": 26.2664
+      }
+    },
+    {
+      "item": "minecraft:string",
+      "kind": "fixture",
+      "why": "猪灵交易要挂下界访问与金锭对价。",
+      "expect": {
+        "route": "mine:vein:cobweb",
+        "whole_cost_tu": 4.4175
+      }
+    },
+    {
+      "item": "minecraft:sweet_berries",
+      "kind": "regression",
+      "why": "实测露着的方块仍走二维搜索，不被逼去打洞。",
+      "expect": {
+        "route": "mine:vein:sweet_berry_bush",
+        "whole_cost_tu": 10.6895
+      }
+    },
+    {
+      "item": "minecraft:torchflower_seeds",
+      "kind": "mechanism",
+      "why": "火把花种子只由嗅探兽挖掘获得，成熟作物不产种子。",
+      "expect": {
+        "route": "dig:torchflower_seeds:sniffer_digging",
+        "whole_cost_tu": 4696.962
+      }
+    },
+    {
+      "item": "minecraft:totem_of_undying",
+      "kind": "mechanism",
+      "why": "袭击与交易按等级展开，不需要不存在的物品。",
+      "expect": {
+        "route": "raid:totem_of_undying:evoker:raid:minecraft:overworld:w5",
+        "whole_cost_tu": 410.5622
+      }
+    },
+    {
+      "item": "minecraft:turtle_egg",
+      "kind": "mechanism",
+      "why": "海龟交互下蛋与方块掉落两主体。",
+      "expect": {
+        "route": "interact:turtle_egg:turtle",
+        "whole_cost_tu": 68.6373
+      }
+    },
+    {
+      "item": "minecraft:wheat",
+      "kind": "mechanism",
+      "why": "小麦合成整次/均摊 9.9×。",
+      "expect": {
+        "route": "craft:wheat#0",
+        "whole_cost_tu": 44.0103
+      }
+    },
+    {
+      "item": "minecraft:wither_rose",
+      "kind": "mechanism",
+      "why": "凋零玫瑰由凋灵生成，整次/均摊近 5×。",
+      "expect": {
+        "route": "wither:rose",
+        "whole_cost_tu": 7642.7083
+      }
+    },
+    {
+      "item": "minecraft:wither_skeleton_skull",
+      "kind": "regression",
+      "why": "凋灵骷髅头保留普通击杀 2.5% 掉落，不被闪电苦力怕记录撞成 1。",
+      "expect": {
+        "route": "haunt:wither_skeleton_skull:wither_skeleton:nether_complexes:pool",
+        "whole_cost_tu": 2659.5012
+      }
+    }
+  ]
+}

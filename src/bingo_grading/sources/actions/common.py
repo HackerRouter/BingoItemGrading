@@ -84,9 +84,9 @@ class NodeTable:
     # 循环只看「有来源记录」的物品；`minecraft:brush` 这种只在配方里的物品
     # 不会自己出现，不显式 visit 就会变成 `missing_prereqs`。
     ensure: tuple[str, ...] = ()
-    # 节点靠群系刷出的生物触发时（犰狳）：用 `mob_spawn` 找最近的群系，
-    # 行程计入一次性 `overhead`（`reach:biome:<群系>`，重复取用只付一次）。
-    biome_mob: str | None = None
+    # 节点靠一只生物触发时（犰狳）：用 `mob_search_cost` 算找一只的行程，
+    # 计入一次性 `overhead`（`reach:mob:<生物>`，重复取用只付一次）。
+    mob_search: str | None = None
 
 
 
@@ -147,18 +147,19 @@ NODE_TABLES = (
     NodeTable(
         "brush/armadillo",
         "brush",
-        gamedata.SUSPICIOUS_SECONDS,
+        # 刷犰狳立即掉鳞甲，没有等待周期；成本只算找到一只的行程与刷子。
+        0.0,
         once=("minecraft:brush",),
-        note="用刷子梳理犰狳，它会蜕下 1 个鳞甲",
+        note="用刷子梳理犰狳，它会立即蜕下 1 个鳞甲",
         ensure=("minecraft:brush",),
-        biome_mob="minecraft:armadillo",
+        mob_search="minecraft:armadillo",
     ),
     NodeTable(
         "gameplay/armadillo_shed",
         "shed",
         gamedata.ARMADILLO_SHED_SECONDS,
         note="成年犰狳每 5–10 分钟自动褪下 1 个鳞甲",
-        biome_mob="minecraft:armadillo",
+        mob_search="minecraft:armadillo",
     ),
     NodeTable(
         "chests/spawn_bonus_chest",

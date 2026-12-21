@@ -1,11 +1,12 @@
-"""自检与单点查询：`doctor` / `config` / `stat`。"""
+"""自检与单点查询：`doctor` / `config` / `stat` / `audit`。"""
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
-from pathlib import Path
+from ... import anchors as anchors_module
 from ... import config as config_module
 from ... import paths
 from ...sources import actionsets
@@ -281,4 +282,121 @@ def cmd_stats_resolve(args: argparse.Namespace) -> int:
         print_json({"error": str(exc)})
         return 1
     print_json(resolved.as_dict())
+    return 0
+
+
+def _default_grade_path() -> Path | None:
+    files = sorted(
+        paths.BUILD_ROOT.glob("all_*.json"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    return files[-1] if files else None
+
+
+def _display_path(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(paths.ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    """按可计算判据审计路线锚点候选，并检查已登记锚点有没有漂移。
+
+    读全库难度表（`bg grade --all --out ...`）、落盘动作图与来源索引；
+    不改任何模型输入。`--out` / `--md` 写候选报告，`--anchors` 覆盖锚点清单。
+    """
+    grade_path = Path(args.grade) if args.grade else _default_grade_path()
+    if grade_path is None or not grade_path.exists():
+        print_json(
+            {
+                "error": (
+                    "找不到全库难度表；先跑 `bg grade --all --out build/all_<date>.json`，"
+                    "或用 --grade 指定"
+                )
+            }
+        )
+        return 1
+    actions_path = (
+        Path(args.actions)
+        if args.actions
+        else actionsets.default_path(args.pack_version)
+    )
+    if not actions_path.exists():
+        print_json({"error": f"找不到动作图：{actions_path}（先跑 `bg index actions`）"})
+        return 1
+    index_path = (
+        Path(args.index) if args.index else default_index(args.pack_version)
+    )
+    if not index_path.exists():
+        print_json({"error": f"找不到来源索引：{index_path}（先跑 `bg index sources`）"})
+        return 1
+    try:
+        grade_data = json.loads(grade_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print_json({"error": f"读难度表失败：{grade_path}：{exc}"})
+        return 1
+    rows = grade_data.get("items") if isinstance(grade_data, dict) else None
+    if not isinstance(rows, list):
+        print_json({"error": f"难度表缺少 items：{grade_path}"})
+        return 1
+    actions = []
+    try:
+        for line in actions_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if isinstance(row, dict) and "action_id" in row:
+                actions.append(row)
+    except (OSError, json.JSONDecodeError) as exc:
+        print_json({"error": f"读动作图失败：{actions_path}：{exc}"})
+        return 1
+    _, records = source_index.read(index_path)
+    source_rows = [record.as_dict() for record in records]
+    anchor_file = (
+        Path(args.anchors) if args.anchors else anchors_module.default_path()
+    )
+    try:
+        anchors = (
+            anchors_module.load_anchors(anchor_file) if anchor_file.exists() else []
+        )
+    except anchors_module.AnchorError as exc:
+        print_json({"error": str(exc)})
+        return 1
+    report = anchors_module.build_report(
+        rows,
+        actions,
+        source_rows,
+        anchors=anchors,
+        spread_ratio=args.spread_ratio,
+        inputs={
+            "pack": args.pack_version,
+            "grade": _display_path(grade_path),
+            "actions": _display_path(actions_path),
+            "index": _display_path(index_path),
+        },
+        anchor_path=_display_path(anchor_file),
+    )
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    if args.md:
+        target = Path(args.md)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            anchors_module.render_markdown(report),
+            encoding="utf-8",
+            newline="\n",
+        )
+    summary = dict(report["summary"])
+    if args.out:
+        summary["out"] = _display_path(Path(args.out))
+    if args.md:
+        summary["md"] = _display_path(Path(args.md))
+    print_json(summary)
     return 0

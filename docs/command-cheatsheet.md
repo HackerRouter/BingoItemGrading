@@ -20,6 +20,7 @@
 | 查某个节点为什么这么贵 | `bg observe --item minecraft:iron_pickaxe --table --pack-version 26.3` |
 | 查某方块的挖取代价 | `bg mining --subject minecraft:gold_ore --pack-version 26.3` |
 | 查动作前缀的计数口径与理由 | `bg kinds`（`--out docs/data/action-kinds.md` 重新生成文档） |
+| 审计路线锚点候选与漂移 | `bg audit --pack-version 26.3 --out build/anchors_candidates.json --md build/anchors_candidates.md` |
 | 查一条统计原始记录 | `bg stat --pack 26.3 --stat ore_exposure --subject minecraft:gold_ore` |
 | 环境体检 | `bg doctor --pack 26.3` |
 | 重建 `build/` 落盘动作图 | `bg index actions --pack-version 26.3` |
@@ -109,6 +110,26 @@
 | `--biome 群系`、`--dimension 维度`、`--condition 条件` | 查询限定 |
 | `--pack 版本` | 地形包版本，必填 |
 
+## audit
+
+按可计算判据筛出路线锚点候选，并检查 `data/knowledge/anchors.json` 里已登记锚点
+有没有漂移（只看前三条判据，族内离群已弃用）。只读模型输入；`--out` / `--md` 写候选报告。
+
+| 参数 | 作用 |
+|---|---|
+| `--pack-version 版本` | 地形包版本，必填 |
+| `--grade 路径` | 全库难度表 JSON（`bg grade --all --out ...`）；缺省取 `build/all_*.json` 最近更新的一份 |
+| `--actions 路径` | 动作图；缺省 `build/<pack>/actions.jsonl` |
+| `--index 路径` | 来源索引；缺省 `build/<pack>/source_index.jsonl` |
+| `--anchors 路径` | 锚点清单；缺省 `data/knowledge/anchors.json` |
+| `--spread-ratio R` | 整次/均摊倍数阈值，默认 3.0 |
+| `--out 路径` | 候选报告 JSON |
+| `--md 路径` | 候选报告 Markdown |
+
+判据：单路线且上游来源主体 ≥ 2、整次成本 < 最便宜原料（严格下界）、
+整次/均摊 ≥ 阈值。新增锚点：在 `anchors.json` 的 `anchors` 数组追加一行
+（`item` / `kind` / `why` / `expect.route`，不可行写 `null`），不改测试代码。
+
 ## doctor 与 config
 
 | 命令 | 作用 |
@@ -148,6 +169,8 @@
 | `build/<pack>/actions.jsonl` | `bg index actions` |
 | 难度表与直方图 | `bg grade` |
 | 合成图 DOT/SVG/HTML | `bg plan --graph-out` |
+| 路线锚点清单 `data/knowledge/anchors.json` | 手工维护（`bg audit` 只读并报漂移） |
+| 锚点候选报告 `build/anchors_candidates.{json,md}` | `bg audit --out ... --md ...` |
 
 `data/` 与 `build/` 都不入库，`--out` 可覆盖默认路径。
 

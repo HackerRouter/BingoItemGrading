@@ -136,9 +136,11 @@ def test_armadillo_shed_and_brush_routes(ctx: CaseContext) -> None:
         req.item == "minecraft:brush" and req.mode == "once"
         for req in brush.requires
     )
-    assert any(name.startswith("reach:biome:") for name, _ in brush.overhead)
+    assert any(name.startswith("reach:mob:") for name, _ in brush.overhead)
+    assert brush.cost == 0.0, "刷一下立即掉鳞甲，不该收等待时间"
     shed = by_id["shed:armadillo_scute:armadillo_shed"]
     assert shed.cost == pytest.approx(450.0)
+    assert any(name.startswith("reach:mob:") for name, _ in shed.overhead)
     assert not any(
         key.startswith("表未映射到结构集合:minecraft:gameplay/armadillo_shed")
         for key in built.uncovered

@@ -13,7 +13,7 @@ from ..stats.importers import loot as loot_import
 
 from .commands.data import cmd_loot_build, cmd_stats_import, cmd_upstream_sync, cmd_upstream_verify
 from .commands.index import cmd_graph_build, cmd_slots, cmd_sources_build
-from .commands.misc import cmd_config, cmd_doctor, cmd_kinds, cmd_stats_resolve
+from .commands.misc import cmd_audit, cmd_config, cmd_doctor, cmd_kinds, cmd_stats_resolve
 from .commands.solve import cmd_grade, cmd_mining, cmd_observe, cmd_plan
 
 
@@ -343,6 +343,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="写成 Markdown（例如 docs/data/action-kinds.md）；缺省打到终端",
     )
     kinds_cmd.set_defaults(handler=cmd_kinds)
+
+    audit_cmd = sub.add_parser(
+        "audit",
+        help="按可计算判据审计路线锚点候选，并检查已登记锚点漂移",
+    )
+    audit_cmd.add_argument("--pack-version", required=True, help="地形包版本")
+    audit_cmd.add_argument(
+        "--grade",
+        help="全库难度表 JSON；缺省取 build/all_*.json 中最近更新的一份",
+    )
+    audit_cmd.add_argument(
+        "--actions", help="动作图路径；缺省取 build/<pack>/actions.jsonl"
+    )
+    audit_cmd.add_argument(
+        "--index", help="来源索引路径；缺省取 build/<pack>/source_index.jsonl"
+    )
+    audit_cmd.add_argument(
+        "--anchors",
+        help="锚点清单路径；缺省取 data/knowledge/anchors.json",
+    )
+    audit_cmd.add_argument(
+        "--spread-ratio",
+        type=float,
+        default=3.0,
+        help="整次/均摊倍数阈值，默认 3.0",
+    )
+    audit_cmd.add_argument("--out", help="候选报告 JSON 写入路径")
+    audit_cmd.add_argument("--md", help="候选报告 Markdown 写入路径")
+    audit_cmd.set_defaults(handler=cmd_audit)
 
     # ── data：写 data/ ────────────────────────────────────────────────
 
