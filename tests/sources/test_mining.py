@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import pytest
 
 from bingo_grading import gamedata, mining_facts, units
+from bingo_grading.case.context.mining import MiningMixin
+from bingo_grading.case.context.model import BlockExposure, Sourced
 from bingo_grading.mining import (
     CHUNK_FOOTPRINT,
     MiningError,
@@ -360,3 +363,72 @@ def test_cli_scoring_helpers_resolve_units() -> None:
     assert isinstance(common._tier(122.884, scale), int)
     assert common._tier(122.884) is None
     assert isinstance(common._score(122.884), int)
+
+
+class _BlockRow:
+    """`block_density` 行的最小替身。"""
+
+    def __init__(self, value: dict) -> None:
+        self.dimension = "minecraft:overworld"
+        self.biome = ""
+        self.value = value
+
+
+class _MiningCtx(MiningMixin):
+    """只给 `surface_block_parts` / `cave_block_parts` 需要的取数面。"""
+
+    dimension = "minecraft:overworld"
+
+    def __init__(self, *, density: float, exposure: BlockExposure) -> None:
+        self._density = density
+        self._exposure = exposure
+
+    @property
+    def store(self):
+        rows = {"block_density": [_BlockRow({"per_chunk_density": self._density})]}
+        return SimpleNamespace(of=lambda stat_type, subject: list(rows.get(stat_type, ())))
+
+    def block_exposure(self, block: str, *, dimension: str | None = None):
+        return self._exposure, Sourced(
+            self._exposure.walkable, "block_exposure:sky+water", "stub"
+        )
+
+
+def _expected_per_block(block: str, *, density: float, material: str | None) -> float:
+    seconds = mining_facts.break_seconds(block, material=material)
+    return (16.0 / density) * units.TU_PER_BLOCK_RUN + seconds / units.SECONDS_PER_TU
+
+
+def test_surface_and_cave_break_time_follow_the_block() -> None:
+    """露头/洞穴的破坏时间按方块自身算，不再统一按 dirt（§2.3）。"""
+    exposure = BlockExposure(
+        per_chunk=1.0, sky=0.5, cave=0.5, water=0.0, buried=0.0
+    )
+    ctx = _MiningCtx(density=1.0, exposure=exposure)
+    density = 1.0 * 0.5
+    for block in ("clay", "oak_leaves"):
+        parts = ctx.surface_block_parts(block)
+        assert parts is not None and parts[0].value == pytest.approx(
+            _expected_per_block(block, density=density, material=None)
+        )
+        cave = ctx.cave_block_parts(block)
+        assert cave is not None and cave[0].value == pytest.approx(
+            _expected_per_block(
+                block, density=density, material=gamedata.UNDERGROUND_MINING_MATERIAL
+            )
+        )
+    # 两种方块的破坏时间确实与 dirt 不同（否则这条断言恒真）
+    assert mining_facts.break_seconds("clay") != mining_facts.break_seconds("dirt")
+    assert mining_facts.break_seconds("oak_leaves") != mining_facts.break_seconds("dirt")
+
+
+def test_surface_block_break_block_override() -> None:
+    """显式传 `break_block` 时仍以传入的为准。"""
+    exposure = BlockExposure(
+        per_chunk=1.0, sky=0.5, cave=0.0, water=0.0, buried=0.5
+    )
+    ctx = _MiningCtx(density=1.0, exposure=exposure)
+    parts = ctx.surface_block_parts("oak_leaves", break_block="dirt")
+    assert parts is not None and parts[0].value == pytest.approx(
+        _expected_per_block("dirt", density=0.5, material=None)
+    )

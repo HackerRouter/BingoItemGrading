@@ -179,7 +179,12 @@ class MiningMixin:
             f" = {density:.2f} 块可捡（{exposure[1].detail}）"
         )
 
-        break_seconds = mining_facts.break_seconds(break_block or "dirt")
+        # 破坏时间按方块自身算（石质工具档，见 `gamedata.MINING_SPEED_MATERIAL`）：
+        # 树叶 0.075s、黏土 0.225s，统一按 dirt 的 0.1875s 会同时高估和低估。
+        # `break_block` 显式传入时才覆盖；上游 mining 数据缺该方块时退回 dirt。
+        break_seconds = mining_facts.break_seconds(
+            break_block or block, fallback="dirt"
+        )
         per_block = (
             (16.0 / density) * units.TU_PER_BLOCK_RUN
             + break_seconds / units.SECONDS_PER_TU
@@ -282,7 +287,9 @@ class MiningMixin:
             + depth * units.TU_PER_BLOCK_RUN * gamedata.UNDERGROUND_MOVE_FACTOR
         )
         break_seconds = mining_facts.break_seconds(
-            break_block or "dirt", material=gamedata.UNDERGROUND_MINING_MATERIAL
+            break_block or block,
+            material=gamedata.UNDERGROUND_MINING_MATERIAL,
+            fallback="dirt",
         )
         per_block = (
             (16.0 / density) * units.TU_PER_BLOCK_RUN
@@ -371,7 +378,9 @@ class MiningMixin:
             + depth * units.TU_PER_BLOCK_RUN * gamedata.UNDERGROUND_MOVE_FACTOR
         )
         break_seconds = mining_facts.break_seconds(
-            break_block or "stone", material=gamedata.UNDERGROUND_MINING_MATERIAL
+            break_block or block,
+            material=gamedata.UNDERGROUND_MINING_MATERIAL,
+            fallback="stone",
         )
         per_block = (
             (16.0 / exposed) * units.TU_PER_BLOCK_RUN
