@@ -192,7 +192,7 @@ def _search_blocks(
             f"（每 {1.0 / per_chunk:.0f} 区块一处，走 {distance:.0f} 格 + "
             f"挖 {break_seconds:.1f}s×{blocks:g}{where}）"
         ),
-        source="block_density:search",
+        source=f"block_density:search:{block}",
         race=race,
     )
 

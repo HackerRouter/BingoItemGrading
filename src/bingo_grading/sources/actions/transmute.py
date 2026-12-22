@@ -263,7 +263,7 @@ def _transmute_sources(item: str, ctx: CaseContext, result: GraphActions) -> Non
                 yields={item: 1.0},
                 requires=tuple(requires),
                 label=label,
-                source=f"graph:transmutes:{family}",
+                source=f"graph:transmutes:{family}:{item}",
             )
         )
         # 原料要自己有来源；推迟到主链之后 visit（见 `GraphActions.transmute_needs`）。

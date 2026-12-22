@@ -389,7 +389,7 @@ class BiomesMixin:
             f"走到最近的 {block.split(':')[-1]}（{distance:.0f} 格；"
             f"每区块 {density:.4f} 个）"
         )
-        return Sourced(found.value, "block_density:search", detail), detail
+        return Sourced(found.value, f"block_density:search:{block}", detail), detail
 
 
     def geode_harvest(

@@ -209,7 +209,7 @@ def test_buried_nether_debris_uses_tunnelling_and_needs_access(
     vein = next(
         a for a in built.actionset().actions if a.action_id == "mine:vein:ancient_debris"
     )
-    assert vein.source == "mining"
+    assert vein.source == "mining:minecraft:ancient_debris"
     assert "capability:nether_access" in {r.item for r in vein.requires}
 
 
@@ -221,14 +221,14 @@ def test_nether_exposure_routes_carry_dimension_access(ctx: CaseContext) -> None
         for a in built.actionset().actions
         if a.action_id == "mine:cave:nether_quartz_ore"
     )
-    assert cave.source == "ore_exposure:cave"
+    assert cave.source == "ore_exposure:cave:minecraft:nether_quartz_ore"
     assert "capability:nether_access" in {r.item for r in cave.requires}
     vein = next(
         a
         for a in built.actionset().actions
         if a.action_id == "mine:vein:nether_quartz_ore"
     )
-    assert vein.source == "mining"
+    assert vein.source == "mining:minecraft:nether_quartz_ore"
 
 
 def test_exposed_surface_block_keeps_search_route(ctx: CaseContext) -> None:
@@ -237,4 +237,4 @@ def test_exposed_surface_block_keeps_search_route(ctx: CaseContext) -> None:
     vein = next(
         a for a in built.actionset().actions if a.action_id == "mine:vein:sweet_berry_bush"
     )
-    assert vein.source == "block_density:search"
+    assert vein.source == "block_density:search:minecraft:sweet_berry_bush"

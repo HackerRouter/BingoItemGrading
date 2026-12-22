@@ -58,7 +58,7 @@ def structure_block(
         if per_start <= 0:
             return None
         amount = per_start
-        source = "structure_content:blocks_per_start"
+        source = f"structure_content:blocks_per_start:{block}"
         bundle.record(
             action_id,
             Sourced(

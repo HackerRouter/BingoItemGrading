@@ -125,7 +125,7 @@ class MiningMixin:
         if not trusted:
             detail += "，全部样本不足"
         total = best.cost_tu + travel
-        result = (best, Sourced(total, "mining", detail))
+        result = (best, Sourced(total, f"mining:{subject}", detail))
         self._mining_cache[cache_key] = result
         return result
 
@@ -295,22 +295,23 @@ class MiningMixin:
             (16.0 / density) * units.TU_PER_BLOCK_RUN
             + break_seconds / units.SECONDS_PER_TU
         )
+        exposure_source = f"block_exposure:cave:{block}"
         return (
             Sourced(
                 per_block,
-                "block_exposure:cave",
+                exposure_source,
                 f"{block} 洞穴内每块：走 {16.0 / density:.1f} 格 + 挖 "
                 f"{break_seconds:.2f} 秒",
             ),
             Sourced(
                 approach,
-                "block_exposure:cave",
+                exposure_source,
                 f"{block} 到洞穴：走到洞口 {find_distance:.0f} 格 + 下潜 {depth} 格"
                 f"（洞穴通道现成，不挖竖井）",
             ),
             Sourced(
                 density,
-                "block_exposure:cave",
+                exposure_source,
                 f"{block} 洞穴可及 {cave_share:.2%} × 每区块 {total_density:.2f}"
                 f" = {density:.2f} 块（{exposure[1].detail}）",
             ),
@@ -386,22 +387,23 @@ class MiningMixin:
             (16.0 / exposed) * units.TU_PER_BLOCK_RUN
             + break_seconds / units.SECONDS_PER_TU
         )
+        exposure_source = f"ore_exposure:cave:{block}"
         return (
             Sourced(
                 per_block,
-                "ore_exposure:cave",
+                exposure_source,
                 f"{block} 暴露矿每块：走 {16.0 / exposed:.1f} 格 + 挖 "
                 f"{break_seconds:.2f} 秒",
             ),
             Sourced(
                 approach,
-                "ore_exposure:cave",
+                exposure_source,
                 f"{block} 到洞穴：走到洞口 {find_distance:.0f} 格 + 下潜 {depth} 格"
                 f"（洞穴通道现成，不挖竖井）",
             ),
             Sourced(
                 exposed,
-                "ore_exposure:cave",
+                exposure_source,
                 f"{block} 每区块暴露 {exposed:.2f} 块（{detail}；含天空与水，"
                 f"所以是 caving 的上界）",
             ),
