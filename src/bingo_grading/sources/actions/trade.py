@@ -377,6 +377,10 @@ def _emit_training_actions(
     抵扣这一级的开销。净额为负（赚了）就丢掉——模型不支持负成本，
     多出来的绿宝石算作另外的来源，不计入这里。
     """
+    # `source` 带 subject（`profession/level`）而不是笼统的 `level_xp`：升级动作
+    # 引用的度量就是该职业该等级的 `trade_offer` 行里的 xp 字段，join 时按
+    # `trade_offer:<职业>/<目标等级>` 查得到。
+    subject = capability.removeprefix("capability:villager:")
     usable = [
         offer
         for offer in offers
@@ -461,7 +465,7 @@ def _emit_training_actions(
                     )
                     + (f"；等 {days - 1} 天补货（每天 {per_day} 次）" if days > 1 else "")
                 ),
-                source="trade_offer:level_xp",
+                source=f"trade_offer:{subject}",
             )
         )
         used += 1

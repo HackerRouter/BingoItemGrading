@@ -152,7 +152,7 @@ def smelt(
         yields={item: batch},
         requires=tuple(requires),
         label=f"{_COOK_LABELS.get(serializer, '烹饪')} {batch:g} 个 {raw}",
-        source="smelt",
+        source=f"smelt:{item}",
     )
 
 

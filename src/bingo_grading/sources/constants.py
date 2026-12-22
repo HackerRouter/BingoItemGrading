@@ -93,6 +93,65 @@ TRIGGER_BY_SOURCE: dict[str, str] = {
     "loot_table": "chest_open",
 }
 
+# ============================================================ 动作来源族
+
+# `action.source` 的族名：第一个冒号前那一段（`+` 拼起来的复合来源按段拆）；
+# 没有冒号的族（`bridge/entity_behaviour`、`code/mob_buckets`）整串就是族名。
+#
+# `Action.__post_init__` 校验每个非空 source 的族都在这里登记——拼错不会报错的话，
+# source 会静默变成报告里查不到的孤儿字符串（与 `ACTION_PREFIXES` 同一个理由）。
+# 落盘动作图的族核对与 provenance join 见 `tests/invariants/test_provenance.py`。
+ACTION_SOURCE_FAMILIES: frozenset[str] = frozenset(
+    {
+        "anvil_wear",
+        "biome_patch",
+        "block_density",
+        "block_exposure",
+        "bridge/entity_behaviour",
+        "bridge/item_conversion",
+        "calibration",
+        "code/fluid_buckets",
+        "code/mob_buckets",
+        "construct",
+        "copper_oxidation",
+        "crop",
+        "crop_bonemeal",
+        "eyeblossom",
+        "game_rule",
+        "graph",
+        "loot_expectation",
+        "mining",
+        "mob_density",
+        "mob_drop",
+        "mob_spawn",
+        "ore_exposure",
+        "recipe",
+        "smelt",
+        "structure_content",
+        "structure_density",
+        "structure_search",
+        "trade_offer",
+        "travel",
+        "wiki",
+    }
+)
+
+
+def source_families(value: str) -> tuple[str, ...]:
+    """一个 `action.source` 里的来源族（去重保序）。
+
+    - `loot_expectation:minecraft:chests/x` → `("loot_expectation",)`
+      （subject 自己可以带冒号，所以族名只看第一个冒号前）；
+    - `mob_spawn:minecraft:zombie+code/mob_buckets` → `("mob_spawn", "code/mob_buckets")`；
+    - `bridge/entity_behaviour` → `("bridge/entity_behaviour",)`（没有冒号的族名整串）。
+    """
+    out: list[str] = []
+    for part in value.split("+"):
+        head = part.partition(":")[0]
+        if head and head not in out:
+            out.append(head)
+    return tuple(out)
+
 # ============================================================ 行动路线
 
 # 槽位生成器与来源索引共用这套名字，别各写一份。

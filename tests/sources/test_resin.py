@@ -20,7 +20,7 @@ class _FakeContext:
     def pale_garden_heart_reach(self):
         if self._value is None:
             return None
-        return Sourced(self._value, "probe", "probe detail"), "probe detail"
+        return Sourced(self._value, "biome_patch", "测试用到达成本"), "测试用到达成本"
 
 
 def test_resin_farm_prices_one_clump_per_trigger() -> None:

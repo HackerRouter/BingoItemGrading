@@ -122,13 +122,13 @@ def build(
                 result.by_type[record.source_type] += 1
                 result.emit(action)
             # 3. 配方与熔炼
-            conversions, layer = ctx.recipe_conversions(item, pack=pack)
+            conversions, _layer = ctx.recipe_conversions(item, pack=pack)
             for position, conversion in enumerate(conversions):
                 key = (item, position)
                 if key not in seen_conversions:
                     seen_conversions.add(key)
                     action = _from_conversion(
-                        conversion, ctx, result, layer, position, pack
+                        conversion, ctx, result, position, pack
                     )
                     result.emit(action)
                 for name, _ in conversion.inputs:
@@ -430,7 +430,6 @@ def _from_conversion(
     conversion: facts.Conversion,
     ctx: CaseContext,
     result: GraphActions,
-    layer: str,
     position: int,
     pack: str,
 ) -> Action | None:
@@ -482,5 +481,5 @@ def _from_conversion(
             )
         ),
         label=f"合成 {_short(conversion.output)}（{conversion.detail}）",
-        source=layer or "recipe",
+        source=f"recipe:{conversion.output}",
     )

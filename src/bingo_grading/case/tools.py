@@ -403,6 +403,7 @@ def ensure_tool(
                             )
                         ),
                         label=f"造 {item}（{_describe(conversion, ingredients)}）",
+                        source=f"recipe:{item}",
                     )
                 )
             made += 1

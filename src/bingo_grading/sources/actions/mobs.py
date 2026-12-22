@@ -61,7 +61,7 @@ def _shear(
             f"找到一只 {_short(mob)} 剪一次毛：每次 {got.value:g} 个"
             f"（搜索 {travel.value:.2f} TU + 剪 {gamedata.SHEAR_SECONDS:g}s）"
         ),
-        source="loot_expectation:shear",
+        source=f"loot_expectation:{subject}",
         # 不传 condition：剪毛行按 `tools=present` 存，`yield_condition` 是空串时
         # 归一化之后反而对不上。查不到就是 0，不猜。
         yield_cv=cost_cv(ctx, subject, record.item, got.value),
@@ -224,7 +224,7 @@ def _biome_mob_weighted(
                 f"（等待与击杀取大者）），"
                 f"这只掉 {per_kill:g} 个"
             ),
-            source="mob_spawn:biome",
+            source=f"mob_spawn:{mob}",
         )
         result.emit(action)
         made += 1
@@ -529,7 +529,7 @@ def _bucket_mob_weighted(
                     f"（平均等 {tries:.1f} 只 = {tries * gamedata.NATURAL_SPAWN_SECONDS:g}s）"
                     f" + 舀 {tries * gamedata.SCOOP_SECONDS:g}s"
                 ),
-                source="mob_spawn:biome+code/mob_buckets",
+                source=f"mob_spawn:{mob}+code/mob_buckets",
             )
         )
         made += 1
@@ -656,7 +656,7 @@ def _special_mob(
                 template.format(days=gamedata.PHANTOM_DAYS_WITHOUT_SLEEP)
                 + f"：等 {wait / 60:.0f} 分钟，再打一只（每次掉 {per_kill:g} 个）"
             ),
-            source="mob_spawn:special",
+            source=f"mob_spawn:{mob}",
         )
     )
     return 1
@@ -732,7 +732,7 @@ def _raid_mob(
                     f" + 波间 {(wave - 1) * gamedata.RAID_WAVE_SECONDS:g}s），"
                     f"每只掉 {per_kill:g} 个"
                 ),
-                source="mob_spawn:raid",
+                source=f"mob_spawn:{mob}",
             )
             result.emit(action)
             made += 1
@@ -929,7 +929,7 @@ def _structure_mob_weighted(
                 f" + {kills * gamedata.KILL_SECONDS:g}s 击杀），"
                 f"这只掉 {per_kill:g} 个"
             ),
-            source="mob_spawn:structure",
+            source=f"mob_spawn:{mob}",
         )
         result.emit(action)
         made += 1

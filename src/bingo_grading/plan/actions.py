@@ -20,6 +20,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from bingo_grading.sources.constants import (
+    ACTION_SOURCE_FAMILIES,
+    source_families,
+)
+
 MODE_ONCE = "once"
 MODE_PER_USE = "per_use"
 MODES = (MODE_ONCE, MODE_PER_USE)
@@ -468,6 +473,17 @@ class Action:
             )
         if not self.item:
             raise ActionError(f"动作 {self.action_id} 的主产物不能为空")
+        if self.source:
+            unknown = [
+                family
+                for family in source_families(self.source)
+                if family not in ACTION_SOURCE_FAMILIES
+            ]
+            if unknown:
+                raise ActionError(
+                    f"动作 {self.action_id} 的 source {self.source!r} 含未登记的来源族 "
+                    f"{unknown}；合法族见 `sources/constants.py` 的 `ACTION_SOURCE_FAMILIES`"
+                )
         if not math.isfinite(self.cost) or self.cost < 0:
             raise ActionError(f"动作 {self.action_id} 的成本必须有限且非负：{self.cost}")
         if not self.capacity > 0:
