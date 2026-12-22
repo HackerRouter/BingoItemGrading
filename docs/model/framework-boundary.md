@@ -11,6 +11,8 @@
 上游更新后两边就分叉了。`bg data verify` 按 `manifest.json` 校验本地副本是否与源一致。
 `data/knowledge/` 是人工维护的分类映射，上游没有对应物，必须入库；
 `data/stats/` 由 `bg data ingest` 与 `bg data loot` 从 `data/upstream/` 加工出来，同样可重建，不入库。
+`checks/refs/` 是场景绑定的检查参考（锚点、评分基线；带 `pack_version` + `inputs_digest`），
+不入库、不影响其他场景——详见 [`checks/README.md`](../../checks/README.md)。
 
 | 数据 | 位置 | 规模 | 去向 |
 |---|---|---|---|
@@ -66,7 +68,7 @@
 | `src/bingo_grading/gamedata.py::PROBABILITY_ROWS` | 8 条路线概率（原 `probabilities.toml` 已并入） |
 | `data/knowledge/routes.toml` | 地下方块、地下结构前缀、维度关键词的分类清单 |
 | `data/knowledge/structure_sets.toml` | 只放**推不出来**的结构知识：模板目录别名、feature 集合的变体、上游未记录归属的箱子表、结构体积/顶层 y/藏宝图。三张映射表由 `bg data ingest` 派生到 `data/stats/<pack>/structure_sets.json`。清单见 [`structure-registration.md`](../data/structure-registration.md) |
-| `data/knowledge/anchors.json` | 路线锚点清单：`tests/invariants/test_route_anchors.py` 读取它做数据驱动回归；`bg audit` 刷新候选并报告漂移 |
+| `checks/refs/anchors.json` | 路线锚点参考（场景绑定、不入库）：`checks/self/test_route_anchors.py` 读取它做漂移自检；`bg audit` 刷新候选并报告漂移 |
 
 ### 代码内常量（按流程层找入口）
 

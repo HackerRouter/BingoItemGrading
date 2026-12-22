@@ -1,8 +1,8 @@
 """数据驱动的路线锚点（TODO §5.6）。
 
-锚点是「必须保持当前路线/量级」的重点物品清单：测试读
-`data/knowledge/anchors.json`，`bg audit` 按可计算判据刷新候选并检查
-已登记锚点有没有漂移。新增锚点只改 JSON，不改测试代码。
+锚点是「必须保持当前路线/量级」的重点物品清单：`checks/self/test_route_anchors.py`
+读取 `checks/refs/anchors.json`（场景绑定参考、不入库），`bg audit` 按可计算判据
+刷新候选并检查已登记锚点有没有漂移。新增锚点只改 JSON，不改测试代码。
 
 判据只保留能从全库表直接算出来的几条：
 
@@ -38,7 +38,8 @@ class AnchorError(ValueError):
 
 
 def default_path() -> Path:
-    return paths.KNOWLEDGE_ROOT / "anchors.json"
+    """锚点清单的默认位置：`checks/refs/anchors.json`（场景绑定参考，不入库）。"""
+    return paths.REFS_ROOT / "anchors.json"
 
 
 @dataclass(frozen=True)

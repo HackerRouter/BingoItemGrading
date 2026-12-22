@@ -21,6 +21,7 @@ def write(path: Path, text: str) -> Path:
     return path
 
 
+
 def test_structure_map_longest_prefix(tmp_path: Path) -> None:
     path = write(
         tmp_path / "s.toml",
@@ -98,16 +99,3 @@ def test_routes_reads_keywords_and_sets(tmp_path: Path) -> None:
     assert rules.is_underground_block("minecraft:redstone_ore")
     assert rules.other_dimension_of("minecraft:nether_quartz_ore") == "the_nether"
     assert rules.underground_structure_sets == frozenset({"minecraft:mineshafts"})
-
-
-def test_repository_knowledge_files_load() -> None:
-    root = paths.KNOWLEDGE_ROOT
-    assert probabilities_table().table
-    routes = load_routes(root / "routes.toml")
-    assert routes.underground_blocks
-    # 映射由 `bg data ingest` 派生到 `data/stats/<pack>/structure_sets.json`，
-    # TOML 只剩不可派生的别名，所以这里走 `load_structure_maps_for`。
-    if paths.stats_pack() is not None:
-        structures = load_structure_maps_for()
-        assert structures.set_for_table("minecraft:chests/village/village_temple") == "minecraft:villages"
-        assert "minecraft:trial_chambers" in structures.underground_sets

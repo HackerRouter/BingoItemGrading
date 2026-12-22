@@ -112,7 +112,7 @@
 
 ## audit
 
-按可计算判据筛出路线锚点候选，并检查 `data/knowledge/anchors.json` 里已登记锚点
+按可计算判据筛出路线锚点候选，并检查 `checks/refs/anchors.json` 里已登记锚点
 有没有漂移（只看前三条判据，族内离群已弃用）。只读模型输入；`--out` / `--md` 写候选报告。
 
 | 参数 | 作用 |
@@ -121,7 +121,7 @@
 | `--grade 路径` | 全库难度表 JSON（`bg grade --all --out ...`）；缺省取 `build/all_*.json` 最近更新的一份 |
 | `--actions 路径` | 动作图；缺省 `build/<pack>/actions.jsonl` |
 | `--index 路径` | 来源索引；缺省 `build/<pack>/source_index.jsonl` |
-| `--anchors 路径` | 锚点清单；缺省 `data/knowledge/anchors.json` |
+| `--anchors 路径` | 锚点清单；缺省 `checks/refs/anchors.json`（场景绑定参考，不入库） |
 | `--spread-ratio R` | 整次/均摊倍数阈值，默认 3.0 |
 | `--out 路径` | 候选报告 JSON |
 | `--md 路径` | 候选报告 Markdown |
@@ -169,7 +169,7 @@
 | `build/<pack>/actions.jsonl` | `bg index actions` |
 | 难度表与直方图 | `bg grade` |
 | 合成图 DOT/SVG/HTML | `bg plan --graph-out` |
-| 路线锚点清单 `data/knowledge/anchors.json` | 手工维护（`bg audit` 只读并报漂移） |
+| 路线锚点清单 `checks/refs/anchors.json` | 手工维护（`bg audit` 只读并报漂移）；场景绑定参考，不入库 |
 | 锚点候选报告 `build/anchors_candidates.{json,md}` | `bg audit --out ... --md ...` |
 
 `data/` 与 `build/` 都不入库，`--out` 可覆盖默认路径。

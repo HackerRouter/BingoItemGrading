@@ -11,15 +11,6 @@ from bingo_grading import anchors
 from bingo_grading.anchors import Anchor, AnchorError
 
 
-def test_repository_anchors_load() -> None:
-    """仓库里的 anchors.json 必须合法，且覆盖测试里已有的路线主体。"""
-    loaded = anchors.load_anchors()
-    assert loaded, "锚点清单不能为空"
-    assert all(anchor.item.startswith("minecraft:") for anchor in loaded)
-    assert all(anchor.why.strip() for anchor in loaded)
-    # 现有语义测试里的路线主体已经迁移进来，新增锚点不再改测试代码。
-    assert len(loaded) >= 46
-
 
 def test_load_anchors_rejects_bad_entries(tmp_path: Path) -> None:
     def write(payload: dict) -> Path:

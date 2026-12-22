@@ -361,7 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_cmd.add_argument(
         "--anchors",
-        help="锚点清单路径；缺省取 data/knowledge/anchors.json",
+        help="锚点清单路径；缺省取 checks/refs/anchors.json（场景绑定参考、不入库）",
     )
     audit_cmd.add_argument(
         "--spread-ratio",
