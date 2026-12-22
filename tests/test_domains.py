@@ -50,3 +50,35 @@ def test_domain_markers_are_registered_in_pyproject() -> None:
     text = (TESTS.parent / "pyproject.toml").read_text(encoding="utf-8")
     missing = sorted(domain for domain in DOMAIN_DIRS if f'"{domain}:' not in text)
     assert not missing, f"pyproject 未注册 marker：{missing}"
+
+
+def test_tests_do_not_depend_on_real_data() -> None:
+    """`tests/` 只能放 hermetic 测试：不得读 `data/stats` / `data/upstream` / `build/`。
+
+    依赖这些产物的检查在顶层 `checks/`（见 `checks/README.md`）。这里用文本
+    扫描当防线：有人不小心把真实数据用例加回 `tests/` 时当场失败。
+
+    `infra/` 豁免：那组用例正好测 `paths` 常量本身与临时目录上的同步/校验，
+    使用的都是 `tmp_path`。其余文件里出现真实数据文件特征（`data/stats`、
+    `data/upstream`、`CaseContext.load(`、`actionsets.read(`）都算击穿。
+    """
+    patterns = (
+        "data/stats",
+        "data/upstream",
+        "CaseContext.load(",
+        "default_path(",
+    )
+    offenders: list[str] = []
+    for path in sorted(TESTS.rglob("test_*.py")):
+        if path == Path(__file__).resolve():
+            continue
+        relative = path.relative_to(TESTS)
+        if relative.parts[0] == "infra":
+            continue
+        text = path.read_text(encoding="utf-8")
+        hits = [pattern for pattern in patterns if pattern in text]
+        if hits:
+            offenders.append(f"{relative.as_posix()}: {hits}")
+    assert not offenders, "tests/ 里出现真实数据依赖（应迁到 checks/）：\n" + "\n".join(
+        offenders
+    )

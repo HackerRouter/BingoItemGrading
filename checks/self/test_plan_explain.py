@@ -19,11 +19,11 @@ from bingo_grading.plan import (
 )
 from bingo_grading.plan.explain import rank_paths, render
 
+from .._support import requires
+
 SNAPSHOT = Path(__file__).resolve().parents[2] / "data" / "stats" / "26.3"
 
-pytestmark = pytest.mark.skipif(
-    not SNAPSHOT.exists(), reason=f"缺少统计快照 {SNAPSHOT}"
-)
+pytestmark = requires(SNAPSHOT.exists(), f"缺少统计快照 {SNAPSHOT}")
 
 
 @pytest.fixture(scope="module")

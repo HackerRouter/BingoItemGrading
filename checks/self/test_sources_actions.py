@@ -18,13 +18,15 @@ from bingo_grading.case.context import CaseContext
 from bingo_grading.plan import solve
 from bingo_grading.sources import actions
 
+from .._support import requires
+
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 INDEX = ROOT / "build" / "26.3" / "source_index.jsonl"
 
-pytestmark = pytest.mark.skipif(
-    not SNAPSHOT.exists() or not INDEX.exists(),
-    reason=f"缺少快照 {SNAPSHOT} 或来源索引 {INDEX}",
+pytestmark = requires(
+    SNAPSHOT.exists() and INDEX.exists(),
+    f"缺少统计快照 {SNAPSHOT} 或来源索引 {INDEX}",
 )
 
 
@@ -264,7 +266,7 @@ def test_cooking_processes_have_their_own_time_and_station(ctx: CaseContext) -> 
     cooking = [
         a
         for a in aset.actions
-        if a.item == "minecraft:cooked_beef" and a.source == "smelt"
+        if a.item == "minecraft:cooked_beef" and a.source.startswith("smelt:")
     ]
     by_cost = {round(a.cost, 6): a for a in cooking}
     expected_costs = {
@@ -300,7 +302,7 @@ def test_cooking_processes_have_their_own_time_and_station(ctx: CaseContext) -> 
         a
         for a in gold.actions
         if a.item == "minecraft:gold_ingot"
-        and a.source == "smelt"
+        and a.source.startswith("smelt:")
         and any(r.item == "minecraft:blast_furnace" for r in a.requires)
     ]
     assert blasting, "blasting 配方没进图"

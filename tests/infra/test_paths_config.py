@@ -176,10 +176,13 @@ def test_project_roots_are_fixed_constants() -> None:
     """本仓库目录不走配置：它们是模块常量，`bg config` 里列在 fixed 下。"""
     assert paths.STATS_ROOT == paths.ROOT / "data" / "stats"
     assert paths.BUILD_ROOT == paths.ROOT / "build"
+    assert paths.REFS_ROOT == paths.ROOT / "checks" / "refs"
     assert set(paths.FIXED_ROOTS) == {
         "data",
         "upstream",
         "stats",
         "build",
         "knowledge",
+        "checks",
+        "refs",
     }

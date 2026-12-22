@@ -72,6 +72,7 @@ def _ring() -> ActionSet:
     )
 
 
+
 def test_dag_does_not_discount_inside_a_ring() -> None:
     """环内的「块 ↔ 物」往返不能把物品价格压到外部入口以下。"""
     actionset = _ring()
@@ -106,22 +107,3 @@ def test_component_order_puts_dependencies_first() -> None:
     assert position[component["minecraft:c"]] < position[component["minecraft:b"]]
     assert position[component["minecraft:b"]] < position[component["minecraft:a"]]
     assert sum(len(values) for values in members.values()) == 3
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(
-    not actionsets.default_path("26.3").exists(),
-    reason="需要先跑 `bg index actions` 生成落盘动作图",
-)
-def test_dag_is_independent_of_graph_size() -> None:
-    """真实图上：全图与单件子图给出同一个价格（分层会不一致）。
-
-    这条是拓扑 DP 相对分层值迭代的实质差别：分层结果依赖「图里还有多少别的
-    物品」（层数上限是全局的），而拓扑 DP 只依赖目标自己的依赖链。
-    """
-    graph = actionsets.read(actionsets.default_path("26.3"))
-    whole = solve(graph.actionset, "minecraft:diamond", 1.0, prune_dominated=False)
-    for name in ("minecraft:emerald", "minecraft:trident", "minecraft:diamond"):
-        subset = graph.subgraph(name)
-        small = solve(subset, name, 1.0, prune_dominated=False)
-        assert small.curve_of(name).cost(1.0) == whole.curve_of(name).cost(1.0), name

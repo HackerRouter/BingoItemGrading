@@ -1,4 +1,8 @@
-"""结构模板的形状匹配：下界门框缺几块（需要 data/ 里的 SNBT 模板）。"""
+"""依赖检查：原版结构模板的形状匹配（`data/upstream/26.3/datapack` 的 SNBT 模板）。
+
+下游门框缺口来自这些模板，所以这里的断言是「上游模板还在、形状没变」。
+缺少上游模板时告警并跳过。
+"""
 
 from __future__ import annotations
 
@@ -15,10 +19,12 @@ from bingo_grading.templates import (
     match_portal_frame,
 )
 
+from .._support import requires
+
 TEMPLATES = paths.structure_templates("26.3").path / "ruined_portal"
 
-pytestmark = pytest.mark.skipif(
-    not TEMPLATES.is_dir(), reason=f"缺少结构模板 {TEMPLATES}（先跑 bg data sync）"
+pytestmark = requires(
+    TEMPLATES.is_dir(), f"缺少结构模板 {TEMPLATES}（先跑 bg data sync）"
 )
 
 
@@ -101,8 +107,3 @@ def test_template_gap_average_is_partial_not_full() -> None:
     ]
     average = sum(match.missing for match in matches) / len(matches)
     assert 0.0 < average < len(FRAME_RING)
-
-
-def test_missing_template_directory_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(TemplateError):
-        load_templates(tmp_path / "nope")

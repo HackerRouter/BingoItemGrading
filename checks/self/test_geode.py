@@ -16,13 +16,14 @@ from bingo_grading.case.context import CaseContext
 from bingo_grading.plan import solve
 from bingo_grading.sources import actions
 
-ROOT = Path(__file__).resolve().parents[2]
-SNAPSHOT = ROOT / "data" / "stats" / "26.3"
-INDEX = ROOT / "build" / "26.3" / "source_index.jsonl"
+from .._support import GRAPH, STATS, requires
 
-needs_data = pytest.mark.skipif(
-    not SNAPSHOT.exists() or not INDEX.exists(),
-    reason=f"缺少快照 {SNAPSHOT} 或来源索引 {INDEX}",
+SNAPSHOT = STATS
+INDEX = GRAPH
+
+needs_data = requires(
+    SNAPSHOT.exists() and INDEX.exists(),
+    f"缺少快照 {SNAPSHOT} 或来源索引 {INDEX}",
 )
 
 

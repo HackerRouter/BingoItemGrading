@@ -58,6 +58,7 @@ def _actionset() -> ActionSet:
     )
 
 
+
 def test_actionset_roundtrip_is_bit_exact(tmp_path: Path) -> None:
     """落盘的图必须逐位往返：成本舍入会让 whole_cost 漂移。"""
     original = _actionset()
@@ -262,35 +263,3 @@ def test_subgraph_of_missing_item_is_empty() -> None:
 
 def subgraph_of(actionset: ActionSet, item: str) -> ActionSet:
     return actionsets.subgraph(actionset, item)
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(
-    not actionsets.default_path("26.3").exists(),
-    reason="需要先跑 `bg index actions` 生成落盘动作图",
-)
-def test_persisted_graph_solves_like_whole_graph() -> None:
-    """真实落盘图上，子图求解与全图求解给出同一整次成本。"""
-    from bingo_grading import grade as grade_module
-
-    graph = actionsets.read(actionsets.default_path("26.3"))
-    assert any(
-        math.isinf(action.capacity) for action in graph.actionset.actions
-    ), "`capacity: null` 必须读回无限次"
-    solved = solve_plan(
-        graph.actionset,
-        graph.targets[0],
-        1.0,
-        prune_dominated=False,
-    )
-    by_id = {action.action_id: action for action in graph.actionset.actions}
-    for name in ("minecraft:diamond", "minecraft:coal", "minecraft:glowstone_dust"):
-        full, _, _, _ = grade_module.best_whole_cost(
-            graph.actionset, solved.curves, name, 1.0, actions_by_id=by_id
-        )
-        subset = graph.subgraph(name)
-        small = solve_plan(subset, name, 1.0, prune_dominated=False)
-        whole, _, _, _ = grade_module.best_whole_cost(
-            subset, small.curves, name, 1.0
-        )
-        assert whole == full, name

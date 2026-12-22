@@ -1,4 +1,4 @@
-"""工具链：把工具当目标物品定价，挖矿动作挂 `once` 前置。"""
+﻿"""工具链：把工具当目标物品定价，挖矿动作挂 `once` 前置。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ from bingo_grading.case.tools import block_is_open, ensure_tool, estimate_cost
 from bingo_grading.plan import solve
 from bingo_grading.sources import actions
 
+from .._support import requires
+
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
 INDEX = ROOT / "build" / "26.3" / "source_index.jsonl"
 
-pytestmark = pytest.mark.skipif(
-    not SNAPSHOT.exists(), reason=f"缺少统计快照 {SNAPSHOT}"
-)
+pytestmark = requires(SNAPSHOT.exists(), f"缺少统计快照 {SNAPSHOT}")
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +35,7 @@ def toolchain_solved(toolchain: ActionBundle):
     return solve(toolchain.actionset(), "minecraft:iron_pickaxe", 1.0)
 
 
-@pytest.mark.skipif(not INDEX.exists(), reason=f"缺少来源索引 {INDEX}")
+@requires(INDEX.exists(), f"缺少来源索引 {INDEX}")
 def test_mine_action_carries_the_tool_from_harvest(ctx: CaseContext) -> None:
     """挖矿动作挂工具 `once` 前置：工具由配方链定价，不在动作里写死。"""
     built = actions.build(ctx, "minecraft:raw_gold")
@@ -136,7 +136,7 @@ def test_expanded_action_ids_are_unique(toolchain: ActionBundle) -> None:
     assert len(ids) == len(set(ids))
 
 
-@pytest.mark.skipif(not INDEX.exists(), reason=f"缺少来源索引 {INDEX}")
+@requires(INDEX.exists(), f"缺少来源索引 {INDEX}")
 def test_silk_book_has_lectern_reroll_source(ctx: CaseContext) -> None:
     """1 级图书管理员拆放讲台重抽精准采集书：计拆放耗时，书价按 12 绿宝石。"""
     built = actions.build(ctx, "minecraft:clay")
@@ -241,7 +241,7 @@ def test_collect_offers_both_surface_and_vein(toolchain: ActionBundle) -> None:
     assert "tool:vein:minecraft:oak_log" in ids
 
 
-@pytest.mark.skipif(not INDEX.exists(), reason=f"缺少来源索引 {INDEX}")
+@requires(INDEX.exists(), f"缺少来源索引 {INDEX}")
 def test_clay_keeps_surface_and_cave_sources(ctx: CaseContext) -> None:
     """粘土三档：地表（找首片便宜）、洞穴（到达贵但单价低）、矿道（盲挖）。
 
@@ -258,3 +258,4 @@ def test_clay_keeps_surface_and_cave_sources(ctx: CaseContext) -> None:
     curve = {seg.action_id for seg in solved.curve_of("minecraft:clay").segments}
     # 前两条都该活下来：小需求量选地表，大需求量会换洞穴
     assert expected <= curve
+

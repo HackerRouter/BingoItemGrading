@@ -13,11 +13,13 @@ import pytest
 from bingo_grading import paths
 from bingo_grading.recipes import facts
 
+from .._support import requires
+
 FACTS = paths.recipe_facts("26.3")
 STATIONS = paths.serializer_stations("26.3")
 
-pytestmark = pytest.mark.skipif(
-    not FACTS.exists, reason=f"缺少配方事实 {FACTS.path}"
+pytestmark = requires(
+    FACTS.exists, f"缺少上游配方事实 {FACTS.path}"
 )
 
 

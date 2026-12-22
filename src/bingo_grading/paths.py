@@ -46,6 +46,9 @@ UPSTREAM_ROOT = DATA_ROOT / "upstream"
 STATS_ROOT = DATA_ROOT / "stats"
 BUILD_ROOT = ROOT / "build"
 KNOWLEDGE_ROOT = DATA_ROOT / "knowledge"
+# 检查参考文件（与 pack 场景绑定，不入库）：见 `checks/README.md`。
+CHECKS_ROOT = ROOT / "checks"
+REFS_ROOT = CHECKS_ROOT / "refs"
 # 统计行的形状契约只有一处：`stats/model.py::STAT_VALUE_SCHEMA`（外加 `WorldStat.validate()`
 # 的分层语义），不再维护一份 JSON Schema 副本。
 
@@ -55,6 +58,8 @@ FIXED_ROOTS: dict[str, Path] = {
     "stats": STATS_ROOT,
     "build": BUILD_ROOT,
     "knowledge": KNOWLEDGE_ROOT,
+    "checks": CHECKS_ROOT,
+    "refs": REFS_ROOT,
 }
 
 # ---- 上游项目位置（来自 config.yml，两项都必填） ----

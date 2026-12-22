@@ -12,12 +12,14 @@ import pytest
 from bingo_grading import paths
 from bingo_grading.case.context import CaseContext
 
+from .._support import requires
+
 SNAPSHOT = Path(__file__).resolve().parents[2] / "data" / "stats" / "26.3"
 FACTS = paths.recipe_facts("26.3").path
 
-pytestmark = pytest.mark.skipif(
-    not SNAPSHOT.exists() or not FACTS.exists(),
-    reason=f"缺少统计快照或配方事实（{SNAPSHOT} / {FACTS}）",
+pytestmark = requires(
+    SNAPSHOT.exists() and FACTS.exists(),
+    f"缺少统计快照或上游配方事实（{SNAPSHOT} / {FACTS}）",
 )
 
 

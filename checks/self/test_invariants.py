@@ -1,68 +1,26 @@
-"""全库不变量：同一批数据上永远该成立的性质。
+"""全库自检：落盘动作图上永远该成立的不变量。
 
-这些断言不问「某个数是多少」，只问「形状不可能变成什么样」。它们替代
-「逐件展开合成图人工核对」的一部分：违反任一条就说明某个 handler 静默出错，
-应当展开对应物品的路线（`bg plan --item X --graph-out`）定位。
+这些断言不问「某个数是多少」，只问「形状不可能变成什么样」：违反任一条就说明
+某个 handler 静默出错，应当展开对应物品的路线（`bg plan --item X --graph-out`）
+定位。纯逻辑的曲线性质在 `tests/invariants/test_invariants.py`。
 
-依赖落盘的 `build/<pack>/actions.jsonl`；缺失时整模块跳过。
+依赖落盘的 `build/<pack>/actions.jsonl`；缺失时告警并跳过。
 """
 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import pytest
 
-from bingo_grading.plan import Curve, Segment, merge
 from bingo_grading.plan.actions import MODE_ONCE
 from bingo_grading.sources import actionsets
 
-ROOT = Path(__file__).resolve().parents[2]
+from .._support import requires
+
 GRAPH = actionsets.default_path("26.3")
 
-needs_graph = pytest.mark.skipif(
-    not GRAPH.exists(), reason=f"需要先跑 `bg index actions` 生成 {GRAPH}"
-)
-
-
-# ---------------------------------------------------------------- 供给曲线（纯逻辑）
-
-
-def test_marginal_cost_is_non_decreasing() -> None:
-    """曲线按单价升序拼接：第 n+1 件的边际成本不低于第 n 件。
-
-    注意平均成本**可以**上升（跨到更贵的一段后，边际 > 平均），
-    所以这里断言的是边际而不是单位成本。
-    """
-    curve = merge(
-        Curve.of([Segment("cheap", 2.0, 3.0)]),
-        Curve.of([Segment("dear", 5.0, 10.0)]),
-    )
-    margins = [curve.cost(n + 1) - curve.cost(n) for n in range(0, 12)]
-    assert margins == sorted(margins)
-
-
-def test_average_cost_is_bounded_by_the_dearest_segment() -> None:
-    """平均成本不会超过最贵一段的单价。"""
-    curve = merge(
-        Curve.of([Segment("cheap", 2.0, 3.0)]),
-        Curve.of([Segment("dear", 5.0, 10.0)]),
-    )
-    for demand in range(1, 14):
-        assert curve.cost(demand) / demand <= 5.0 + 1e-9
-
-
-def test_total_cost_never_decreases_with_demand() -> None:
-    curve = merge(
-        Curve.of([Segment("cheap", 2.0, 3.0)]),
-        Curve.of([Segment("dear", 5.0, 10.0)]),
-    )
-    costs = [curve.cost(demand) for demand in range(1, 14)]
-    assert costs == sorted(costs)
-
-
-# ---------------------------------------------------------------- 落盘动作图
+needs_graph = requires(GRAPH.exists(), f"需要先跑 `bg index actions` 生成 {GRAPH}")
 
 
 @pytest.fixture(scope="module")

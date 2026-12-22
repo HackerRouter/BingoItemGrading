@@ -26,6 +26,7 @@ def _registry(tmp_path: Path, items: list[str]) -> Path:
     return path
 
 
+
 def test_item_registered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _registry(tmp_path, ["minecraft:map", "minecraft:filled_map"])
     monkeypatch.setattr(paths, "registry_facts", lambda pack: paths.Resolved(path, paths.LOCAL))
@@ -42,25 +43,3 @@ def test_missing_registry_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyP
         paths, "registry_facts", lambda pack: paths.Resolved(tmp_path / "absent", paths.MISSING)
     )
     assert CaseContext(store=WorldStatStore()).item_registered("minecraft:map", pack="test") is None
-
-
-LEGACY = ROOT / "data" / "stats" / "1.18.2"
-
-
-@pytest.mark.skipif(not LEGACY.exists(), reason=f"missing snapshot {LEGACY}")
-def test_legacy_version_routes_do_not_require_new_items() -> None:
-    ctx = CaseContext.load(LEGACY)
-    built = actions.build(ctx, "minecraft:heart_of_the_sea")
-    required = {r.item for a in built.actionset().actions for r in a.requires}
-    assert "minecraft:buried_treasure_map" not in required
-    assert "minecraft:heart_of_the_sea" not in built.missing_prereqs
-
-    # Raids need an outpost trip when the sample has outposts; otherwise they are absent.
-    raid = actions.build(ctx, "minecraft:totem_of_undying")
-    for action in raid.actionset().actions:
-        if not action.action_id.startswith("raid:"):
-            continue
-        items = {r.item for r in action.requires}
-        assert "minecraft:ominous_bottle" not in items
-        assert "capability:minecraft:pillager_outposts" in items
-    assert "minecraft:ominous_bottle" not in raid.missing_prereqs

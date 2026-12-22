@@ -8,12 +8,9 @@ from bingo_grading.case.context import CaseContext
 from bingo_grading.sources import actions
 
 
-def _has_snapshot() -> bool:
-    stats = pytest.importorskip("bingo_grading.paths").STATS_ROOT / "26.3"
-    return (stats / "spatial.jsonl.gz").exists() or (stats / "spatial.jsonl").exists()
+from .._support import requires, stats_available
 
-
-pytestmark = pytest.mark.skipif(not _has_snapshot(), reason="需要统计快照")
+pytestmark = requires(stats_available(), "需要统计快照")
 
 
 def test_joint_build_covers_every_single_target(ctx: CaseContext) -> None:

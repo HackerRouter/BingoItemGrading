@@ -19,3 +19,7 @@ __pycache__/
 # `upstream/` 由 `bg data sync` 重建，`stats/` 由 `bg data ingest` 与 `bg data loot` 重建。
 /data/upstream/
 /data/stats/
+
+# 检查参考文件：与 pack 场景绑定（带输入指纹），不是通用推算模型的一部分。
+# 见 `checks/README.md`；刷新是显式操作，不入库以免污染历史、影响其他场景。
+/checks/refs/

@@ -63,6 +63,5 @@ markers = [
     "solving: 求解、评分与组合需求",
     "render: 直方图、路径图等输出渲染",
     "infra: 路径解析、配置与同步校验",
-    "invariants: 全库不变量（同一批数据上永远该成立的性质）",
 ]
 addopts = "-m 'not slow and not integration'"

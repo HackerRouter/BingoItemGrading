@@ -60,7 +60,6 @@ DOMAIN_DIRS: tuple[str, ...] = (
     "solving",    # 求解、评分与组合需求
     "render",     # 直方图、路径图等输出渲染
     "infra",      # 路径解析、配置与同步校验
-    "invariants", # 全库不变量
 )
 
 
@@ -84,19 +83,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.integration)
 
 
-
-@pytest.fixture(scope="session")
-def snapshot_26_3():
-    """进程内共享只读快照，修改数据的测试须自行创建 store。"""
-    from bingo_grading import paths
-    from bingo_grading.stats import store
-
-    return store.load(paths.STATS_ROOT / "26.3")
-
-
-@pytest.fixture(scope="module")
-def ctx(snapshot_26_3):
-    """每个测试模块独立持有装配缓存和说明。"""
-    from bingo_grading.case.context import CaseContext
-
-    return CaseContext(store=snapshot_26_3)
+# 真实数据夹具（`ctx` / `snapshot_26_3`）只定义在 `checks/conftest.py`。
+# `tests/` 不再提供它们：任何想依赖 `data/stats` 或 `build/` 的用例会因找不到
+# 夹具而报错，而不是静默拿到真实快照——这是 `tests/` 保持 hermetic 的防线。
