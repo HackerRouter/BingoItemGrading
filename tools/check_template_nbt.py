@@ -11,7 +11,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CACHE = ROOT / "ref" / "RecipeAnalysis" / ".cache" / "server-a14df142f923" / "structures" / "data" / "minecraft" / "structure"
+sys.path.insert(0, str(ROOT / "src"))
+
+from bingo_grading import paths  # noqa: E402
+
+DEFAULT_CACHE = paths.upstream_vanilla_structures("26.3").path / "minecraft" / "structure"
 OUT = ROOT / "build" / "template-nbt.txt"
 
 CONTAINERS = (

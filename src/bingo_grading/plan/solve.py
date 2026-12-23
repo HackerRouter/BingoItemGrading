@@ -389,7 +389,9 @@ def solve(
                     touched.append(item)
             return touched
 
-        limit = max_rounds if max_rounds is not None else 6 * len(group) + 16
+        # 只是防死循环的上限，正常由不动点校验结束。给小了会在没收敛时静默停下
+        # （6 倍时大环里的 `slime_block` 就差 0.2%），所以留足余量。
+        limit = max_rounds if max_rounds is not None else 64 * len(group) + 64
         if acyclic:
             for action in group[:max(0, limit)]:
                 apply_action(action)

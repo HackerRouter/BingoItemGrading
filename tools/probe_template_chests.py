@@ -13,34 +13,28 @@ print(f"template 事实 {len(rows)} 条")
 print("顶层键", sorted(rows[0]))
 print("payload 键", sorted((rows[0].get("payload") or {})))
 
+# 新版载荷：`containers` 逐个列出带战利品表的容器，`block_counts` 是方块计数。
 loot_holders = Counter()
+chests = Counter()
 sample = None
 for row in rows:
     payload = row.get("payload") or {}
-    holder = payload.get("holder") or payload.get("id") or ""
-    for block in payload.get("blocks") or []:
-        name = block.get("id") or block.get("name") or ""
-        if name.endswith("chest") or name.endswith("barrel") or "chest" in name:
-            loot_holders[holder] += 1
-            if sample is None:
-                sample = (holder, block)
+    template = payload.get("template") or ""
+    for cell in payload.get("containers") or []:
+        loot_holders[template] += 1
+        if sample is None:
+            sample = (template, cell)
+    for block, amount in (payload.get("block_counts") or {}).items():
+        base = block.split("{", 1)[0]
+        if base.endswith(("chest", "barrel")):
+            chests[template] += amount
 
-print(f"\n含箱子的模板数 {len(loot_holders)}，箱子总数 {sum(loot_holders.values())}")
-for holder, count in loot_holders.most_common(8):
-    print(f"  {holder:<60} {count}")
-
+print(f"\n含箱子或木桶的模板 {len(chests)} 个，共 {sum(chests.values())} 个")
+print(f"带战利品表容器的模板 {len(loot_holders)} 个，共 {sum(loot_holders.values())} 个")
+for template, count in loot_holders.most_common(8):
+    print(f"  {template:<60} {count}")
 if sample:
-    print("\n样例箱子条目：", json.dumps(sample, ensure_ascii=False)[:400])
-
-# 看 blocks 的字段
-for row in rows:
-    payload = row.get("payload") or {}
-    blocks = payload.get("blocks") or []
-    if blocks:
-        print("\n首个模板的 blocks[0]：", json.dumps(blocks[0], ensure_ascii=False)[:300])
-        print("模板 id：", payload.get("holder") or payload.get("id"))
-        print("其余 payload 字段：", {k: v for k, v in payload.items() if k != "blocks"})
-        break
+    print("\n样例容器条目：", json.dumps(sample, ensure_ascii=False)[:400])
 
 # 是否有模板引用战利品表
 print("\n含 loot_table 字样的模板：")
@@ -51,5 +45,5 @@ for row in rows:
     if "loot_table" in text or "LootTable" in text:
         count += 1
         if count <= 2:
-            print(f"  {payload.get('holder') or payload.get('id')}（长度 {len(text)}）")
+            print(f"  {payload.get('template')}（长度 {len(text)}）")
 print(f"  共 {count} 条")

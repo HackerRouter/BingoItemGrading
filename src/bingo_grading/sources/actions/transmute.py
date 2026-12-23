@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from pathlib import Path
 from bingo_grading import paths
@@ -16,6 +17,7 @@ from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import constructs as _constructs
 from bingo_grading.sources import graph as _graph
 
+from .capabilities import _ensure_tool
 from .common import _short
 from .graph import GraphActions
 
@@ -70,32 +72,9 @@ def _transform_sources(
 ) -> None:
     """以该物品为产出的世界交互规则（来自 `graph.json` 的 `transmutes` 边）。
 
-    浇铸黑曜石这类「方块更新」不走战利品表也不走配方，但产出与成本都有据
-    （`CAST_SECONDS_PER_BLOCK`），所以照常入图。
+    浇铸黑曜石不在这里：它是构造表里的 `cast:obsidian`，由 `_emit_construct` 展开。
     """
     _transmute_sources(item, ctx, result)
-    if item != _constructs.OBSIDIAN:
-        return
-    for variant, extra in _placeholder_variants(
-        _constructs.LAVA_ACCESS, ctx, result
-    ):
-        result.emit(
-            Action(
-                action_id=f"cast:obsidian@{_short(variant)}",
-                item=_constructs.OBSIDIAN,
-                cost=seconds(
-                    gamedata.CAST_SECONDS_PER_BLOCK * _constructs.CAST_BATCH
-                    + _constructs.CAST_BATCH * gamedata.BUCKET_FILL_SECONDS
-                ),
-                yields={_constructs.OBSIDIAN: _constructs.CAST_BATCH},
-                requires=(Requirement(variant, 1.0, MODE_ONCE), *extra),
-                label=(
-                    f"倒 {_constructs.CAST_BATCH:g} 桶岩浆浇成黑曜石"
-                    f"（浇出来直接就是门框，不用挖）"
-                ),
-                source="game_rule:cast:obsidian",
-            )
-        )
 
 
 
@@ -130,6 +109,48 @@ WEAKEST_TOOL = {
     "minecraft:flint_and_steel": "minecraft:flint_and_steel",
 }
 
+
+
+# 1.21 之前的变换写在 Java 代码表里（`facts/block_transform.jsonl` 的 `code_table`），上游
+# 不把它们编进关系图。表名 → (要什么, 是不是涂蜡这个逆方向)。氧化由 `copper_facts` 给；
+# 压小径、锄耕地的产物挖下来是泥土，不是获取路线。
+CODE_TABLES: dict[str, tuple[str, bool]] = {
+    "AxeItem.java#STRIPPABLES": ("tool:minecraft:axe", False),
+    "WeatheringCopper.java#PREVIOUS_BY_BLOCK": ("tool:minecraft:axe", False),
+    "HoneycombItem.java#WAX_OFF_BY_BLOCK": ("tool:minecraft:axe", False),
+    "HoneycombItem.java#WAXABLES": ("item:minecraft:honeycomb", True),
+}
+
+
+@lru_cache(maxsize=4)
+def _code_table_rules(
+    path: str,
+) -> dict[str, tuple[tuple[str, tuple[str, ...], str, bool], ...]]:
+    """代码表里的方块变换，形状同 `_transmute_rules`；文件缺失或没有代码表时为空。"""
+    file = Path(path)
+    if not file.is_file():
+        return {}
+    out: dict[str, list[tuple[str, tuple[str, ...], str, bool]]] = {}
+    for line in file.read_text(encoding="utf-8").splitlines():
+        payload = (json.loads(line).get("payload") or {}) if line.strip() else {}
+        if payload.get("transformer_kind") != "code_table":
+            continue
+        table = str(payload.get("transformer") or "").rpartition("/")[2]
+        product = str(payload.get("to") or "")
+        if table not in CODE_TABLES or not product.startswith("block:"):
+            continue
+        need, inverse = CODE_TABLES[table]
+        for source in payload.get("from") or ():
+            out.setdefault(product.removeprefix("block:"), []).append(
+                (f"transmute:{table}:{source}", (source, need), "code/transform", inverse)
+            )
+    return {name: tuple(rules) for name, rules in out.items()}
+
+
+def code_table_products(pack: str) -> tuple[str, ...]:
+    """只在代码表里写着怎么来的物品：旧版的关系图没有它们，要补进全库目标。"""
+    rules = _code_table_rules(str(paths.block_transform_facts(pack).path))
+    return tuple(sorted({*rules, *copper_facts.load(pack)})) if rules else ()
 
 
 @lru_cache(maxsize=4)
@@ -204,9 +225,15 @@ def _transmute_sources(item: str, ctx: CaseContext, result: GraphActions) -> Non
     if not resolved.exists:
         return
     oxidizable = copper_facts.load(ctx.pack_version())
-    rules = _transmute_rules(str(resolved.path / "graph.json")).get(item)
-    if not rules:
-        return
+    facts = paths.block_transform_facts(ctx.pack_version())
+    rules = (
+        *_transmute_rules(str(resolved.path / "graph.json")).get(item, ()),
+        *_code_table_rules(str(facts.path)).get(item, ()),
+    )
+    if item in oxidizable:
+        # 旧版的氧化变种没有「挖了掉自己」的来源行，不会走到方块来源那边，这里补上。
+        _oxidation_source(item, result, ctx.pack_version())
+        result.transmute_needs.add(oxidizable[item].previous)
     for rule_id, body, family, inverse in rules:
         requires: list[Requirement] = []
         source_item: str | None = None
@@ -247,6 +274,8 @@ def _transmute_sources(item: str, ctx: CaseContext, result: GraphActions) -> Non
         if not usable or source_item is None:
             continue
         if family == "water_solidify":
+            # 固化后的混凝土要用镐挖，徒手挖掉什么都不给。
+            requires.extend(_ensure_tool(ctx, result, result.once_caps, item))
             cost = seconds(
                 mining_facts.break_seconds(item, fallback="stone") + gamedata.PLACE_SECONDS
             )
@@ -273,3 +302,38 @@ def _transmute_sources(item: str, ctx: CaseContext, result: GraphActions) -> Non
             for node in body
             if node.startswith(("item:", "tool:"))
         )
+
+
+def _oxidation_source(
+    item: str,
+    result: GraphActions,
+    pack: str,
+) -> int:
+    """铜质方块的自然氧化：从同族更不锈的那一级等过来。
+
+    上游把这些变种登记成 `block_drop`（挖了掉自己），但它们只由氧化生成、
+    没有密度也不在结构里，四条挖掘模型全返回 0。真实来源是「放一块更不锈的、
+    等随机刻把它氧化」，时间由 `gamedata.copper_oxidize_seconds` 给出。
+
+    氧化链本身是**数据推出**的（`copper_facts` 从 `block_transform` 的除锈对
+    反向取），所以铜格栅/铜链/避雷针/铜傀儡雕像这些族自动全覆盖。
+    """
+    entry = copper_facts.load(pack).get(item)
+    if entry is None:
+        return 0
+    seconds = gamedata.copper_oxidize_seconds(entry.stage)
+    result.emit(
+        Action(
+            action_id=f"oxidize:{_short(item)}",
+            item=item,
+            cost=seconds,
+            yields={item: 1.0},
+            requires=(Requirement(entry.previous, 1.0, MODE_PER_USE),),
+            label=(
+                f"等 {_short(entry.previous)} 自然氧化成 {_short(item)}"
+                f"（第 {entry.stage} 级，孤立放置约 {seconds / 60:.0f} 分钟）"
+            ),
+            source=f"copper_oxidation:{item}",
+        )
+    )
+    return 1

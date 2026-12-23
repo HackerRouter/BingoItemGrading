@@ -140,6 +140,11 @@ def test_prefix_pointing_at_unknown_set_is_reported(tmp_path: Path) -> None:
     report = audit(store, load_structure_maps(path))
     assert report.dangling_prefix_sets == ("minecraft:bastion",)
     assert "minecraft:bastion" in "；".join(report.problems())
+    # 版本里真有这种表 / 模板才算拼错；一条都匹配不到说明这个版本没有这种结构。
+    maps = load_structure_maps(path)
+    hit = audit(store, maps, pack_paths=("bastion/units/a",))
+    assert hit.dangling_prefix_sets == ("minecraft:bastion",)
+    assert not audit(store, maps, pack_paths=("village/plains/a",)).dangling_prefix_sets
 
 
 def test_removed_set_is_reported_as_stale(tmp_path: Path) -> None:

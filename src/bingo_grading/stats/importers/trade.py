@@ -26,14 +26,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from datapack_canon.pack.trade import count_range
+from datapack_canon.util.ident import local_id
 
 from ...enchantments import conditional_enchanted_options
 from ..model import WorldStat
 
 TRADE_REGISTRY = "minecraft:villager_trade"
+RULE_FAMILY = "code/villager_trades"
 
 # vanilla `VillagerTrade` 的 codec 默认值：原始 `villager_trade/*.json` **省略**
 # `max_uses` / `xp` 时用这两档（`Codec.INT.optionalFieldOf("max_uses", 4)` /
@@ -42,6 +45,14 @@ TRADE_REGISTRY = "minecraft:villager_trade"
 # 实测 391 条 `offer` 里 266 条带 `xp`（2–30）、374 条带 `max_uses`，其余就是走默认。
 DEFAULT_MAX_USES = 4
 DEFAULT_XP = 1.0
+
+EMERALD = "minecraft:emerald"
+MAX_STACK = 64
+# 旧版附魔装备的加价：`EnchantedItemForEmeralds` 取 `5 + nextInt(15)`，与 26.x 同分布。
+LEGACY_EQUIPMENT_SURCHARGE = 12.0
+# 旧版随机附魔书的均价。导出的数字是**某一次**抽到的价格，不能当期望；计价公式与 26.x
+# 相同，所以取那边算出的均价（见 `enchantments.expected_random_book_price`）。
+LEGACY_BOOK_PRICE = 21.2
 
 
 class TradeError(ValueError):
@@ -124,6 +135,7 @@ def _offer(payload: dict, enchants: object | None = None) -> dict | None:
     conditional = payload.get("conditional")
     if isinstance(conditional, dict):
         offer["conditional"] = conditional
+        _add_surcharge(wants, _enchanting_surcharge(conditional))
     price_model = payload.get("price_model")
     if isinstance(price_model, dict):
         offer["price_model"] = price_model
@@ -138,6 +150,35 @@ def _offer(payload: dict, enchants: object | None = None) -> dict | None:
         offer["trade"] = trade
 
     return offer
+
+
+def _enchanting_surcharge(conditional: object) -> float:
+    """附魔装备在底价之外多收的绿宝石期望；不加价返回 0。
+
+    `enchant_with_levels` 带 `include_additional_cost_component` 时，抽到的附魔等级数
+    直接加到价格上（`EnchantWithLevelsFunction` 写 `ADDITIONAL_TRADE_COST`，
+    `VillagerTrade` 加进 `wants`）。`enchant_randomly` 那种由 `price_model` 处理。
+    """
+    modifiers = conditional.get("given_item_modifier") if isinstance(conditional, dict) else None
+    total = 0.0
+    for step in modifiers if isinstance(modifiers, list) else [modifiers]:
+        if not isinstance(step, dict) or not step.get("include_additional_cost_component"):
+            continue
+        levels = step.get("levels")
+        if isinstance(levels, dict):
+            low, high = levels.get("min"), levels.get("max")
+            if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+                total += (low + high) / 2
+        elif isinstance(levels, (int, float)):
+            total += levels
+    return total
+
+
+def _add_surcharge(wants: list[dict], extra: float) -> None:
+    """把加价并进绿宝石那一格，不超过一组。"""
+    for entry in wants:
+        if extra > 0 and entry.get("id") == EMERALD:
+            entry["count"] = min(MAX_STACK, entry["count"] + extra)
 
 
 def _expected_offer_price(offer: dict, enchants: object) -> float | None:
@@ -279,3 +320,65 @@ def build(
 
     report["rows"] = len(rows)
     return rows, report
+
+
+# ---------------------------------------------------------------- 旧版：规则里的交易
+
+
+def build_from_rules(
+    rules: Iterable, *, pack_version: str, provenance: str = ""
+) -> tuple[list[WorldStat], dict]:
+    """1.21 之前没有 `trade.jsonl`：从关系图的 `code/villager_trades` 规则取报价。
+
+    规则的 `body` 是要付的物品（去掉 `assume:`），`pay_counts` 与它一一对应。
+    """
+    groups: dict[str, list[dict]] = {}
+    for rule in rules:
+        if rule.family != RULE_FAMILY:
+            continue
+        meta = rule.meta
+        profession, level = meta.get("profession"), meta.get("level")
+        paid = [node.removeprefix("item:") for node in rule.body if node.startswith("item:")]
+        counts = meta.get("pay_counts") or ()
+        if not isinstance(profession, str) or not paid or len(paid) != len(counts):
+            continue
+        wants = [{"id": name, "count": _count(count)} for name, count in zip(paid, counts)]
+        shape = meta.get("shape")
+        if shape == "EnchantBookForEmeralds":
+            for entry in wants:
+                if entry["id"] == EMERALD:
+                    entry["count"] = LEGACY_BOOK_PRICE
+        elif shape == "EnchantedItemForEmeralds":
+            _add_surcharge(wants, LEGACY_EQUIPMENT_SURCHARGE)
+        # 流浪商人没有等级，与 `classify.subject_of` 同一口径。
+        subject = profession if profession == "wandering_trader" else f"{profession}/{level}"
+        group = groups.setdefault(subject, [])
+        gives = rule.head.removeprefix("item:")
+        group.append(
+            {
+                "wants": wants,
+                "gives": {"id": gives, "count": _count(meta.get("give_count"))},
+                "max_uses": int(meta.get("max_uses") or DEFAULT_MAX_USES),
+                "xp": float(meta.get("xp") or 0.0),
+                "trade": f"minecraft:{subject}/{len(group):02d}_{local_id(gives)}",
+            }
+        )
+    rows = [
+        WorldStat(
+            pack_version=pack_version,
+            scope_level="global",
+            dimension="",
+            biome="",
+            stat_type="trade_offer",
+            subject=f"minecraft:{subject}",
+            condition="",
+            value={"offers": offers, "offer_count": len(offers), "trades_ref": []},
+            sample_size=len(offers),
+            confidence="high",
+            derived_from=("graph.code/villager_trades",),
+            provenance=provenance,
+            note="旧版交易写在代码里，由上游从运行期导出",
+        )
+        for subject, offers in sorted(groups.items())
+    ]
+    return rows, {"offers": sum(map(len, groups.values())), "rows": len(rows), "source": "graph"}

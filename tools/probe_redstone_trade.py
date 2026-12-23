@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-facts = root / "ref" / "RecipeAnalysis" / "output" / "26.3" / "facts"
+sys.path.insert(0, str(root / "src"))
+
+from bingo_grading import paths  # noqa: E402
+
+facts = paths.REF_RECIPE_ANALYSIS / "output" / "26.3" / "facts"
 
 
 def rows(name: str):
@@ -36,7 +41,10 @@ for row in rows("trade.jsonl"):
     payload = row.get("payload") or {}
     if payload.get("profession") != "cleric":
         continue
+    # `wants` 新版是数组（主槽位在第一个），旧版是单个对象。
     wants = payload.get("wants") or {}
+    if isinstance(wants, list):
+        wants = wants[0]
     gives = payload.get("gives") or {}
     print(
         f"  level={payload.get('level')}  "

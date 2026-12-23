@@ -18,7 +18,13 @@ lines_list = index_path.read_text(encoding="utf-8").splitlines()
 records = [json.loads(line) for line in lines_list[1:]]
 
 # 每类来源的统计键是否可用（与 `bg data ingest` 的缺口报告同口径）
-report = json.loads((ROOT / "build" / "stats-gap-report.json").read_text(encoding="utf-8"))
+report_path = ROOT / "build" / "stats-gap-report.json"
+if not report_path.is_file():
+    raise SystemExit(
+        f"缺 {report_path}，先跑：bg data ingest --pack 26.3 "
+        "--index build/26.3/source_index.jsonl --report build/stats-gap-report.json"
+    )
+report = json.loads(report_path.read_text(encoding="utf-8"))
 missing = report["source_gaps"]["missing"]
 missing_set = {(stype, subject) for stype, subjects in missing.items() for subject in subjects}
 

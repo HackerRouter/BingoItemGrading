@@ -54,7 +54,6 @@ NEUTRAL_CONDITIONS = frozenset(
         "minecraft:killed_by_player",
         "minecraft:entity_properties",
         "minecraft:damage_source_properties",
-        "minecraft:match_tool",
         "minecraft:location_check",
     }
 )
@@ -86,6 +85,13 @@ MATCH_BLOCK_ASSUMED_STATE: dict[str, str] = {
     "half": "lower",
     "part": "head",
     "type": "single",
+    # 可叠放的方块：条件是逐层互斥的，全按成立会把 1～7 层加成 28 层。
+    # 雪层、蜡烛自然状态是 1；花瓣、落叶、海泡菜一格随机 1～4，取 2。
+    "layers": "1",
+    "candles": "1",
+    "pickles": "2",
+    "flower_amount": "2",
+    "segment_amount": "2",
 }
 
 # `age` 按「成熟（最大 age）」处理：表里写的就是具体那个最大值（`age=7`），
@@ -304,6 +310,16 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
     if kind in ("minecraft:tool/can_silk_touch", "minecraft:tool/can_shear"):
         return ctx.tool_probability
 
+    if kind == "minecraft:match_tool":
+        # 旧版（1.18）写法：剪刀 / 精准采集直接用 `match_tool` 判。按恒成立处理会让
+        # 树叶的「剪下树叶」分支吃光份额，苹果、木棍、树苗的掉率全部丢失。
+        text = str(node.get("predicate"))
+        if "shears" in text or "enchantments" in text:
+            return ctx.tool_probability
+        # 其余是「要用镐」这类：玩家会拿对的工具去挖。
+        ctx.assume("match_tool（非剪刀、非附魔）按玩家用对工具计")
+        return 1.0
+
     if kind == "minecraft:damage_source_properties":
         if ctx.entity_drop:
             # 普通击杀动作不能假设“被青蛙吃 / 被闪电劈 / 被反弹火球杀”。
@@ -348,8 +364,9 @@ def _condition_probability(node: dict, ctx: _Ctx, depth: int = 0) -> float:
         return 0.0
 
     if kind == "minecraft:inverted":
-        inner = node.get("term")
-        if isinstance(inner, dict):
+        # `term` 可以直接写成字符串（`"minecraft:tool/can_silk_touch"`）。
+        inner = _as_node(node.get("term"))
+        if inner:
             # **中性条件的否定仍是中性**。`inverted(location_check{biomes:X})`
             # 说的是「这只箱子不在群系 X 里面」，与「箱子里装什么」无关；
             # 按 `1 - 1 = 0` 处理会把整池抹掉——营地补给箱的地图池就是
@@ -429,6 +446,16 @@ def _modifier_condition_probability(modifier: dict, ctx: _Ctx) -> float:
 
 
 
+def _binomial_bonus(modifier: dict) -> tuple[float, float]:
+    """`apply_bonus` 的二项加成在无附魔时的 `(次数, 每次概率)`。"""
+    raw = modifier.get("parameters")
+    parameters = raw if isinstance(raw, dict) else {}
+    extra, chance = parameters.get("extra"), parameters.get("probability")
+    if isinstance(extra, (int, float)) and isinstance(chance, (int, float)):
+        return float(extra), float(chance)
+    return 0.0, 0.0
+
+
 def _expected_count(functions: tuple[dict, ...], ctx: _Ctx) -> float:
     """一套 modifier 之后的数量期望。只看会改变数量的，其余忽略。"""
     count = 1.0
@@ -450,6 +477,14 @@ def _expected_count(functions: tuple[dict, ...], ctx: _Ctx) -> float:
         elif kind in ("minecraft:explosion_decay", "minecraft:set_damage"):
             # 只改变条件成立概率或损伤值，不改变数量。
             continue
+        elif kind == "minecraft:apply_bonus" and str(modifier.get("formula")).endswith(
+            "binomial_with_bonus_count"
+        ):
+            # `extra` 次抽取与附魔无关，没有时运也做（小麦种子、胡萝卜、马铃薯）；
+            # 时运只是再加几次。漏掉它，成熟小麦的种子会从 2.71 颗算成 1 颗。
+            extra, chance = _binomial_bonus(modifier)
+            count += extra * chance
+            ctx.assume("不计附魔对数量的加成")
         elif kind in (
             "minecraft:enchanted_count_increase",
             "minecraft:looting_enchant",
@@ -515,6 +550,13 @@ def _count_variance(functions: tuple[dict, ...], ctx: _Ctx) -> float:
     variance = 0.0
     for modifier in functions:
         kind = _fn_type(modifier)
+        if kind == "minecraft:apply_bonus" and str(modifier.get("formula")).endswith(
+            "binomial_with_bonus_count"
+        ):
+            extra, chance = _binomial_bonus(modifier)
+            mean += extra * chance
+            variance += extra * chance * (1.0 - chance)
+            continue
         if kind != "minecraft:set_count":
             continue
         value = modifier.get("count")
@@ -692,6 +734,31 @@ def _only_subject_attributes(children: tuple[Entry, ...]) -> bool:
     return True
 
 
+def _settled_by_state(child: Entry) -> bool:
+    """这条分支是不是**只**靠我们已假定取值的方块状态决定（`layers=1`、成熟的作物）。
+
+    这类条件不是「想要哪种就去找哪种」，成立就是成立：命中之后排在后面的兜底分支
+    （没有条件的「8 层 = 整块雪」）不再生效。
+    """
+    if not child.conditions:
+        return False
+    for condition in child.conditions:
+        kind = _cond_type(condition)
+        if kind == "minecraft:match_block":
+            state = condition.get("state")
+        elif kind == "minecraft:block_state_property":
+            state = condition.get("properties")
+        else:
+            return False
+        if not isinstance(state, dict) or not state:
+            return False
+        if any(
+            key not in MATCH_BLOCK_ASSUMED_STATE and key != MATCH_BLOCK_AGE_KEY for key in state
+        ):
+            return False
+    return True
+
+
 def _entry_contribution(
     entry: Entry,
     share: float,
@@ -827,6 +894,9 @@ def _entry_contribution(
         if _only_subject_attributes(entry.children):
             ctx.assume("互斥分支只按主体属性区分，按「目标就是那一种」各计 1.0")
             for child in entry.children:
+                # 与假设状态不符的分支（`layers=3`）不成立，不能一起计满。
+                if _conditions_probability(child.conditions, ctx) <= 0:
+                    continue
                 child_out, child_total = _entry_contribution(
                     child,
                     share,
@@ -841,6 +911,8 @@ def _entry_contribution(
                 for item, value in child_out.items():
                     _add(out, item, value)
                 total += child_total
+                if _settled_by_state(child):
+                    break
             return out, total
         # 逐个尝试，第一个条件成立者生效。子条目的条件在这里算，
         # 所以向下传 apply_conditions=False。

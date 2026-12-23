@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from bingo_grading import paths
 from bingo_grading import gamedata
 from bingo_grading.case.sources import seconds
-from bingo_grading.sources.knowledge import load_structure_maps_for
+from bingo_grading.case.context.model import _structure_maps
 
 
 def cost_cv(
@@ -41,6 +40,9 @@ def cost_cv(
 # 配方链递归上限。铁锭 → 铁块 → 铁粒 → ... 这类环靠 `stack` 截断，
 # 深度上限只是防住没被 `stack` 抓到的长链。
 MAX_DEPTH = 6
+
+# 「任选一种材料」的槽，候选不超过几种才逐一建动作（见 `build._ingredient_variants`）。
+MAX_INGREDIENT_CHOICES = 4
 
 
 # 烹饪类序列化器：这些不是「组装」，是「一进一出加时间」，
@@ -87,6 +89,8 @@ class NodeTable:
     # 节点靠一只生物触发时（犰狳）：用 `mob_search_cost` 算找一只的行程，
     # 计入一次性 `overhead`（`reach:mob:<生物>`，重复取用只付一次）。
     mob_search: str | None = None
+    # 同时等就行的等待（秒）：一窝蛋一起孵、一起长大，要几个都只等一次，计入 `overhead`。
+    wait_once: float = 0.0
 
 
 
@@ -126,9 +130,11 @@ NODE_TABLES = (
     NodeTable(
         "gameplay/turtle_grow",
         "grow",
-        gamedata.TURTLE_EGG_HATCH_SECONDS + gamedata.TURTLE_GROW_SECONDS,
-        once=("minecraft:turtle_egg",),
+        gamedata.PLACE_SECONDS,
+        # 一颗蛋只出一只海龟、只蜕一次鳞甲，所以蛋是消耗品。
+        per_use=(("minecraft:turtle_egg", 1.0),),
         note="海龟蛋孵出小海龟、再等它长成成年海龟才蜕下 1 个鳞甲",
+        wait_once=gamedata.TURTLE_EGG_HATCH_SECONDS + gamedata.TURTLE_GROW_SECONDS,
     ),
     NodeTable(
         "gameplay/sniffer_digging",
@@ -208,7 +214,7 @@ def _gadget_for(subject: str) -> tuple[str, str, float, str] | None:
 
 # 去这些维度要先开门。前置名与案例层的 `capability:` 同一套。
 # 开门本身也是构造（`constructs.py` 的 `end:portal`），所以这里只指路：
-# 末地门 = 要塞框架 + 12 个末影之眼 = 末影珍珠 + 烈焰粉 → 必须先过下界。
+# 末地门 = 要塞框架 + 平均 11.4 个末影之眼 = 末影珍珠 + 烈焰粉 → 必须先过下界。
 DIMENSION_ACCESS = {
     "minecraft:the_nether": "capability:nether_access",
     "minecraft:the_end": "capability:the_end_access",
@@ -276,10 +282,3 @@ def _short(name: str) -> str:
     if head == "gameplay":
         return tail.split("/")[-1]
     return name
-
-
-
-@lru_cache(maxsize=1)
-def _structure_maps():
-    """结构集合映射。与 `CaseContext` 用的是同一份派生结果，读一次缓存。"""
-    return load_structure_maps_for()

@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from datapack_canon.util.ident import local_id
@@ -552,12 +553,32 @@ def _measured_spawner_extras(run_dir: Path) -> dict[str, dict]:
             caps = structure_spawners.filter_counts(subject, item.get("spawnerCaps"))
             if caps:
                 extra["spawner_caps"] = caps
+            tables = _per(item.get("lootTables") or {}, starts)
+            if tables:
+                extra["measured_tables"] = tables
+            # 起点数是「遇到这个变体的频率」，下游给各变体加权用。
+            extra["starts"] = starts
             if extra:
                 extras.setdefault(subject, {}).update(extra)
     return extras
 
 
 # ---------------------------------------------------------------- 合并
+
+
+def _same_family(table: str, known: Iterable[str]) -> bool:
+    """`table` 是不是这个结构自己的表：与已知的表同目录，或是它的变体。
+
+    实测按包围盒扫，会混进重叠结构的箱子（试炼大厅里扫到地牢的 `simple_dungeon`），
+    那些不能补进来：派生「表 → 集合」映射时会变成歧义。
+    """
+    folder = table.rpartition("/")[0]
+    for name in known:
+        if table.startswith(f"{name}_"):
+            return True
+        if folder.count("/") >= 1 and name.rpartition("/")[0] == folder:
+            return True
+    return False
 
 
 def build(
@@ -695,6 +716,16 @@ def build(
             continue
         row = template_by_subject.get(subject)
         if row is None:
+            continue
+        # 模板导出漏掉的表按实测补：不祥宝库的表写在方块实体的 `config` 里，
+        # 模板容器表里没有它，但每处实测有五六个。
+        measured_tables = extra.pop("measured_tables", {})
+        tables = row.value.get("loot_tables_per_start")
+        if isinstance(tables, dict):
+            for table, amount in measured_tables.items():
+                if table not in tables and _same_family(table, tables):
+                    tables[table] = amount
+        if not extra:
             continue
         row.value.update(extra)
         merged.append(subject)

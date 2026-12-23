@@ -218,6 +218,7 @@ def derive(
     exclude_variants: tuple[str, ...] = (),
     graph_template_paths: tuple[str, ...] = (),
     ignored_segments: tuple[str, ...] = (),
+    pack_sets: tuple[dict, ...] = (),
 ) -> StructureRegistry:
     """从一次统计运行目录 + 上游事实派生三张表。
 
@@ -229,14 +230,23 @@ def derive(
 
     `aliases` / `feature_members` / `loot_aliases` 是 TOML 里人工登记的部分
     （上游没给的信息），派生时作为补充与兜底。
+
+    `pack_sets` 是数据包自己的集合定义：2026-11-29 之前的采集运行没有
+    `structure-sets.json`，那时用它代替。
     """
     run_dir = Path(run_dir)
     sets_path = run_dir / "structure-sets.json"
-    if not sets_path.exists():
+    if sets_path.exists():
+        doc = json.loads(sets_path.read_text(encoding="utf-8"))
+        sets_source = f"{run_dir.name}/structure-sets.json"
+    elif pack_sets:
+        doc = {"sets": pack_sets}
+        sets_source = "datapack/worldgen/structure_set"
+    else:
         raise RegistryError(
-            f"{run_dir} 缺 structure-sets.json（采集侧需要 2026-11-29 之后的版本）"
+            f"{run_dir} 缺 structure-sets.json（采集侧需要 2026-11-29 之后的版本），"
+            "数据包里也没有 worldgen/structure_set"
         )
-    doc = json.loads(sets_path.read_text(encoding="utf-8"))
 
     members: dict[str, tuple[str, ...]] = {}
     spacing: dict[str, float] = {}
@@ -350,7 +360,7 @@ def derive(
         unresolved_template_segments=unresolved,
         prefix_conflicts=conflicts,
         derived_from=(
-            f"{run_dir.name}/structure-sets.json",
+            sets_source,
             "recipe-analysis/facts/worldgen.jsonl",
             "recipe-analysis/facts/template.jsonl",
             "stats/structure_content",

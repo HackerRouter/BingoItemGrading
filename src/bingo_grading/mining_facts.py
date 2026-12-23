@@ -217,10 +217,14 @@ def _is_base_stone(tags: TagSet, block: str) -> bool:
     return False
 
 
-@lru_cache(maxsize=8)
 def load(pack: str | None = None, override: str | None = None) -> MiningFacts:
     """读上游挖掘事实。文件缺失时返回空集合（调用方按「无数据」处理）。"""
-    label = pack or _default_pack()
+    # 先定版本再查缓存：按 `None` 缓存的话，换了版本仍拿到上一个的。
+    return _load(pack or _default_pack(), override)
+
+
+@lru_cache(maxsize=8)
+def _load(label: str, override: str | None) -> MiningFacts:
     mining_path = paths.mining_facts(label, override).path
     speeds_path = paths.mining_tool_materials(label, override).path
     tags_path = paths.tag_facts(label, override).path
@@ -274,9 +278,26 @@ def tool_item(tool_class: str, material: str = "wood") -> str:
     return _tool_item(material, tool_class)
 
 
+# 当前在算哪个版本；`None` = 还没指定，取 `data/upstream/` 里最新的包。
+_active_pack: str | None = None
+
+
+def use_pack(pack: str) -> None:
+    """之后不写版本的调用都用这个版本。`CaseContext.load` 与建图入口会设好。
+
+    破坏时间散落在挖掘、竖井、搜索等不带上下文的纯函数里，逐层传版本代价太大；
+    不设的话几个版本并存时会拿最新版的硬度去算旧版。没有该版本的上游数据时不改。
+    """
+    global _active_pack
+    if (paths.UPSTREAM_ROOT / pack).is_dir():
+        _active_pack = pack
+
+
 def _default_pack() -> str:
-    """默认数据包：`data/upstream/` 下的包目录（通常只有一个）。"""
+    """当前版本；没指定过就用 `data/upstream/` 下排在最后的包目录。"""
     root = paths.UPSTREAM_ROOT
+    if _active_pack is not None and (root / _active_pack).is_dir():
+        return _active_pack
     if not root.exists():
         raise MiningFactsError(f"上游目录不存在：{root}")
     packs = sorted(p.name for p in root.iterdir() if p.is_dir())

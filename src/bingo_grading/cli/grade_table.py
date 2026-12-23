@@ -18,6 +18,7 @@ from ..sources import actions as source_actions
 from ..sources import actionsets
 from ..sources import graph as graph_module
 from ..sources import index as source_index
+from ..sources.actions.transmute import code_table_products
 
 from .grade_cache import GradeCache, Price
 from .common import _close, _progress, _write_console, index_path, print_json, stats_path
@@ -74,7 +75,15 @@ def _build_whole_graph(
 ):
     """一次构建覆盖索引里的全部物品。"""
     header, items, counts = _whole_items(
-        index_path, ctx.recipe_outputs(pack=args.pack_version)
+        index_path,
+        (
+            *ctx.recipe_outputs(pack=args.pack_version),
+            *(
+                name
+                for name in code_table_products(args.pack_version)
+                if ctx.item_registered(name, pack=args.pack_version)
+            ),
+        ),
     )
     if not items:
         raise CaseError(f"来源索引里没有任何物品：{index_path}")
@@ -418,8 +427,9 @@ def _emit_histogram(rows, actionset, solved, args: argparse.Namespace) -> dict:
     by_id = {action.action_id: action for action in actionset.actions}
     marks = []
     for item, label, color in histogram_module.GATES:
+        # 门只开一次，与要几件目标无关（`tiering` 的锚点也按 1 次算）。
         whole, _action_id, _label, _spread = grade_module.best_whole_cost(
-            actionset, solved.curves, item, args.count, actions_by_id=by_id
+            actionset, solved.curves, item, 1.0, actions_by_id=by_id
         )
         if whole is None or not math.isfinite(whole) or whole <= 0:
             continue

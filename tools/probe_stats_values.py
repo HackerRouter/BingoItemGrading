@@ -17,60 +17,54 @@ def main() -> int:
     stats_dir = Path(sys.argv[1])
     out = Path(sys.argv[2])
 
-    spacing = json.loads((stats_dir / "structure-spacing.json").read_text(encoding="utf-8"))
-    biomes = json.loads((stats_dir / "biome-histogram.json").read_text(encoding="utf-8"))
-    ores = json.loads((stats_dir / "ore-exposure.json").read_text(encoding="utf-8"))
-    lava = json.loads((stats_dir / "lava-lakes.json").read_text(encoding="utf-8"))
+    def by_dimension(name: str):
+        """`result` 按维度分；逐个维度给出 `(维度, 内容)`。"""
+        return (json.loads((stats_dir / name).read_text(encoding="utf-8")).get("result") or {}).items()
 
     lines: list[str] = []
 
-    lines.append("== structure-spacing groups")
-    for group in spacing["result"]["groups"]:
-        ids = group.get("structureIds") or []
-        lines.append(
-            f"{group['set']:<44} count={group['count']:>4} "
-            f"spacing={group.get('configured', {}).get('spacingChunks')} "
-            f"sep={group.get('configured', {}).get('separationChunks')} "
-            f"meanNN={group.get('meanNNBlocks')} ids={ids}"
-        )
+    for dimension, body in by_dimension("structure-spacing.json"):
+        lines.append(f"\n== {dimension} structure-spacing groups")
+        for group in body.get("groups") or []:
+            configured = group.get("configured") or {}
+            lines.append(
+                f"{str(group.get('set')):<44} count={group['count']:>4} "
+                f"spacing={configured.get('spacingChunks')} "
+                f"sep={configured.get('separationChunks')} "
+                f"meanNN={group.get('meanNNBlocks')} ids={group.get('structureIds') or []}"
+            )
 
-    lines.append("\n== surface biomes (share>=0.5)")
-    for biome in biomes["result"]["surface"]["biomes"]:
-        if biome["share"] >= 0.5:
+    for dimension, body in by_dimension("biome-histogram.json"):
+        lines.append(f"\n== {dimension} surface biomes (share>=0.5)")
+        for biome in body["surface"]["biomes"]:
+            if biome["share"] >= 0.5:
+                lines.append(f"{biome['id']:<44} {biome['share']:>7.3f}%")
+        underground = body["underground"]
+        lines.append(f"\n== {dimension} underground biomes (top 12)")
+        for biome in underground["biomes"][:12]:
             lines.append(f"{biome['id']:<44} {biome['share']:>7.3f}%")
+        lines.append(f"columns={underground['columns']} sameAsSurface={underground['sameAsSurface']}")
 
-    lines.append("\n== underground biomes (top 12)")
-    for biome in biomes["result"]["underground"]["biomes"][:12]:
-        lines.append(f"{biome['id']:<44} {biome['share']:>7.3f}%")
-    lines.append(
-        f"columns={biomes['result']['underground']['columns']} "
-        f"sameAsSurface={biomes['result']['underground']['sameAsSurface']}"
-    )
+    # 矿石按维度分文件，再按群系分行；每个群系列产量最高的三种。
+    for path in sorted(stats_dir.glob("ore-stats.*.json")):
+        for dimension, body in by_dimension(path.name):
+            lines.append(f"\n== {dimension} ores（{body['chunks']} 区块；每群系前三种，每区块块数）")
+            for biome in body.get("biomes") or []:
+                cells = (biome.get("exposure") or {}).items()
+                tops = sorted(cells, key=lambda kv: -(kv[1].get("avgPerChunk") or 0.0))[:3]
+                text = "  ".join(
+                    f"{ore.split(':', 1)[-1]}={cell.get('avgPerChunk') or 0.0:.3f}"
+                    f"(空气 {cell.get('airPct') or 0.0:.1f}%)"
+                    for ore, cell in tops
+                )
+                lines.append(f"{biome['id']:<44} chunks={biome.get('chunks'):<6} {text}")
 
-    lines.append("\n== ore byOre")
-    for ore, data in ores["result"]["byOre"].items():
-        lines.append(
-            f"{ore:<40} total={data['avgTotal']:<8} air={data['avgAirExposed']:<8} "
-            f"water={data['avgWaterExposed']:<7} buried={data['avgBuried']:<8} "
-            f"airPct={data['airPct']:<7} waterPct={data['waterPct']}"
-        )
-    lines.append(f"chunks={ores['result']['chunks']} perChunk={ores['result']['perChunk']}")
-
-    lines.append("\n== ore sections (yRange, chunks, per-ore totals)")
-    for key, section in sorted(ores["result"]["sections"].items(), key=lambda kv: int(kv[0])):
-        tops = sorted(
-            ((ore.split(":", 1)[1], cell["avgTotal"]) for ore, cell in section["byOre"].items()),
-            key=lambda kv: -kv[1],
-        )[:3]
-        lines.append(f"sec {section['section']:>3} y{section['yRange']} chunks={section['chunks']:<6} top={tops}")
-
-    lines.append("\n== lava lakes")
-    surface = lava["result"]["surface"]
-    lines.append(f"lakes={surface['lakes']} groups={surface['groups']}")
-    lines.append(f"spacing={surface['spacing']}")
-    lines.append(f"density={surface['density']}")
-    lines.append(f"landWater={surface['landWater']}")
-    lines.append(f"underground={lava['result']['underground']}")
+    for dimension, body in by_dimension("lava-lakes.json"):
+        surface = body.get("surface") or {}
+        lines.append(f"\n== {dimension} lava lakes")
+        lines.append(f"lakes={surface.get('lakes')} groups={surface.get('groups')}")
+        lines.append(f"spacing={surface.get('spacing')}")
+        lines.append(f"underground={body.get('underground')}")
 
     # 来源索引里的战利品表 subject
     index_path = ROOT / "build" / "26.3" / "source_index.jsonl"

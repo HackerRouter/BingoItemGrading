@@ -37,7 +37,10 @@ for raw in trade_path.read_text(encoding="utf-8").splitlines():
     key = (payload.get("profession"), payload.get("level"))
     if key not in wanted:
         continue
+    # `wants` 新版是数组（主槽位在第一个），旧版是单个对象。
     wants = payload.get("wants") or {}
+    if isinstance(wants, list):
+        wants = wants[0]
     gives = payload.get("gives") or {}
     meta = payload.get("meta") or {}
     say(
@@ -62,7 +65,7 @@ for block in (
     if block not in tables:
         say(f"  {block:<44} 表不存在")
         continue
-    doc = tables.require(block)
+    doc = tables.require(block).raw
 
     def walk(entries: list, depth: int = 0) -> None:
         for entry in entries:
@@ -75,16 +78,18 @@ for block in (
             if not item:
                 continue
             counts = []
-            for function in entry.get("functions") or []:
+            # 26.x 写 `modifier`（可为单个对象）与 `condition`，旧版写复数形式。
+            functions = entry.get("functions") or entry.get("modifier") or []
+            for function in functions if isinstance(functions, list) else [functions]:
                 if not isinstance(function, dict):
                     continue
-                func = str(function.get("function", ""))
+                func = str(function.get("function") or function.get("type") or "")
                 if func.endswith("set_count"):
                     counts.append(
                         f"{function.get('count') if 'count' in function else ''}"
                         f"{function.get('min', '')}-{function.get('max', '')}"
                     )
-            flag = "silk" if entry.get("conditions") else ""
+            flag = "silk" if entry.get("conditions") or entry.get("condition") else ""
             say(
                 f"  {block:<44} {str(item).replace('minecraft:', ''):<20}"
                 f"count={','.join(counts) or '1'} {flag}"

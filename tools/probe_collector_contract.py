@@ -34,26 +34,34 @@ for path in sorted(run.glob("*.json")):
     print(f"  {'':<34} dimensions={doc.get('dimensions')}")
 
 print()
+
+
+def by_dimension(name: str):
+    """新版产物的 `result` 按维度分；逐个维度给出 `(维度, 内容)`。"""
+    doc = json.loads((run / name).read_text(encoding="utf-8"))
+    return (doc.get("result") or {}).items()
+
+
 print("entity-census 的 note 与聚类口径：")
-doc = json.loads((run / "entity-census.json").read_text(encoding="utf-8"))
-print(f"  note={doc['result'].get('note')!r}")
-print(f"  clustering={doc['result'].get('clustering')}")
+for dimension, body in by_dimension("entity-census.json"):
+    print(f"  {dimension}: note={body.get('note')!r} clustering={body.get('clustering')}")
 
 print()
-print("ore-exposure 的 note：")
-doc = json.loads((run / "ore-exposure.json").read_text(encoding="utf-8"))
-print(f"  note={doc['result'].get('note')!r}")
-print(f"  matrix.families={doc['result']['matrix'].get('families')}")
-print(f"  byFamily 键={sorted(doc['result']['byFamily'])}")
+print("ore-stats 的 note（按维度分文件）：")
+for path in sorted(run.glob("ore-stats.*.json")):
+    for dimension, body in by_dimension(path.name):
+        print(f"  {dimension}: note={body.get('note')!r}")
+        print(f"    minChunks={body.get('minChunks')} reliableBiomes={body.get('reliableBiomes')}")
 
 print()
 print("structure-spacing 的 note：")
-doc = json.loads((run / "structure-spacing.json").read_text(encoding="utf-8"))
-print(f"  note={doc['result'].get('note')!r}")
-print(f"  单个 group 字段={sorted(doc['result']['groups'][0])}")
+for dimension, body in by_dimension("structure-spacing.json"):
+    groups = body.get("groups") or []
+    print(f"  {dimension}: note={body.get('note')!r}")
+    print(f"    单个 group 字段={sorted(groups[0]) if groups else []}")
 
 print()
 print("lava-lakes 的 note 与字段：")
-doc = json.loads((run / "lava-lakes.json").read_text(encoding="utf-8"))
-print(f"  note={doc['result'].get('note')!r}")
-print(f"  yThreshold={doc['result'].get('yThreshold')} minLakeSize={doc['result'].get('minLakeSize')}")
+for dimension, body in by_dimension("lava-lakes.json"):
+    print(f"  {dimension}: note={body.get('note')!r}")
+    print(f"    yThreshold={body.get('yThreshold')} minLakeSize={body.get('minLakeSize')}")

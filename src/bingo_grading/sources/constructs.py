@@ -73,7 +73,7 @@ ENDER_EYE = "minecraft:ender_eye"
 
 # 门框/框架的块数、浇铸批量、摆门耗时都是**游戏数据**，数值归
 # `bingo_grading/gamedata.py`（那里按主题分区）；这里只保留名字，供构造表按名引用。
-END_FRAME_EYES = gamedata.END_FRAME_EYES
+END_PORTAL_EYES = gamedata.END_PORTAL_EYES
 FULL_FRAME = gamedata.FULL_FRAME
 PATCH_FRAME = gamedata.PATCH_FRAME
 PORTAL_BUILD_SECONDS = gamedata.PORTAL_BUILD_SECONDS
@@ -151,6 +151,7 @@ NETHER_CONSTRUCTS: tuple[Construct, ...] = (
         product=NETHER_ACCESS,
         amount=1.0,
         inputs=((RUINED_FRAME, 1.0), (OBSIDIAN, PATCH_FRAME), (IGNITER, 1.0)),
+        once_inputs=(RUINED_FRAME,),
         seconds=PORTAL_BUILD_SECONDS,
         label="在废弃传送门上补缺口的黑曜石、点火、走进去",
         forbid=((OBSIDIAN, CAST_SOURCES),),
@@ -229,7 +230,9 @@ CASTING: Construct = Construct(
     product=OBSIDIAN,
     amount=CAST_BATCH,
     inputs=((f"{LAVA_ACCESS}@*", 1.0), (BUCKET, 1.0), (LAVA, CAST_BATCH)),
-    seconds=0.0,
+    once_inputs=(BUCKET,),
+    # 只算倒岩浆、等冷却；装桶的时间在 `bucket:lava@<段>` 里。
+    seconds=gamedata.CAST_SECONDS_PER_BLOCK * CAST_BATCH,
     label="倒岩浆浇成黑曜石（浇出来直接就是门框，不用挖）",
     source="game_rule:cast:obsidian",
 )
@@ -454,11 +457,12 @@ SNIFFER_CONSTRUCTS: tuple[Construct, ...] = (
     ),
 )
 
-# 末地传送门：要塞里的 12 格框架，每格 10% 自带末影之眼，平均还要补 10.8 个。
+# 末地传送门：要塞里的 12 格框架，每格 10% 自带末影之眼，平均还要补 10.8 个；
+# 找要塞时扔出去的眼有 20% 会碎，按扔 3 次再加 0.6 个，合计 11.4 个。
 #
 # 末影之眼本身是「末影珍珠 + 烈焰粉」，而烈焰粉只能从下界拿——所以去末地
 # 必然先过下界。这条依赖链不是谁写死的，是构造表递归出来的：
-#   the_end_access ← ender_eye ×10.8 + strongholds
+#   the_end_access ← ender_eye ×11.4 + strongholds
 #   ender_eye      ← ender_pearl + blaze_powder
 #   blaze_powder   ← blaze_rod ← 下界要塞刷怪笼
 ENDER_EYE = "minecraft:ender_eye"
@@ -481,11 +485,14 @@ END_CONSTRUCTS: tuple[Construct, ...] = (
         id="end:portal",
         product=THE_END_ACCESS,
         amount=1.0,
-        inputs=((STRONGHOLD, 1.0), (ENDER_EYE, END_FRAME_EYES)),
+        inputs=((STRONGHOLD, 1.0), (ENDER_EYE, END_PORTAL_EYES)),
+        once_inputs=(STRONGHOLD,),
         seconds=PORTAL_BUILD_SECONDS,
         label=(
-            f"在要塞的传送门框架上补满末影之眼（{gamedata.END_FRAME_BLOCKS:g} 格，"
-            f"平均还缺 {END_FRAME_EYES:g} 个）、跳进去"
+            f"扔末影之眼找到要塞（平均碎 "
+            f"{gamedata.END_LOCATE_THROWS * gamedata.EYE_BREAK_SHARE:g} 个），"
+            f"补满传送门框架（{gamedata.END_FRAME_BLOCKS:g} 格，"
+            f"平均还缺 {gamedata.END_FRAME_EYES:g} 个）、跳进去"
         ),
         source="game_rule",
     ),
@@ -534,6 +541,8 @@ END_CONSTRUCTS: tuple[Construct, ...] = (
         product=DRAGON_BREATH,
         amount=1.0,
         inputs=((THE_END_ACCESS, 1.0), (GLASS_BOTTLE, 1.0)),
+        # 进一次末地能接很多瓶；漏标的话每瓶都会重付一次开门的钱。
+        once_inputs=(THE_END_ACCESS,),
         seconds=gamedata.DRAGON_BREATH_SECONDS,
         label="进末地后等末影龙喷火球、用玻璃瓶接龙息（不用打死它）",
         source="game_rule",
@@ -569,6 +578,7 @@ END_CONSTRUCTS: tuple[Construct, ...] = (
         product=OUTER_END,
         amount=1.0,
         inputs=((THE_END_ACCESS, 1.0),),
+        once_inputs=(THE_END_ACCESS,),
         seconds=gamedata.END_OUTER_GAP_BLOCKS / gamedata.END_BRIDGE_BLOCKS_PER_SECOND,
         label="从主岛边缘搭桥横渡约 1000 格虚空到外岛（不打死龙）",
         source="game_rule",
@@ -604,6 +614,24 @@ def smelt_fuel_constructs() -> tuple[Construct, ...]:
     return tuple(out)
 
 
+# 对着放好的南瓜用剪刀，当场变成雕刻南瓜（`PumpkinBlock`）。写在代码里，不是配方，
+# 上游也没登记成变换。
+CARVING_CONSTRUCTS: tuple[Construct, ...] = (
+    Construct(
+        id="transmute:carved_pumpkin:pumpkin",
+        product="minecraft:carved_pumpkin",
+        amount=1.0,
+        inputs=(("minecraft:pumpkin", 1.0), ("minecraft:shears", 1.0)),
+        once_inputs=("minecraft:shears",),
+        seconds=(
+            gamedata.PLACE_SECONDS + gamedata.SHEAR_SECONDS + gamedata.PUMPKIN_BREAK_SECONDS
+        ),
+        label="放下南瓜、用剪刀雕刻，再挖起来",
+        source="game_rule:carve_pumpkin",
+    ),
+)
+
+
 @cache
 def _constructs() -> tuple[Construct, ...]:
     return (
@@ -612,6 +640,7 @@ def _constructs() -> tuple[Construct, ...]:
         + WITHER_CONSTRUCTS
         + BUCKET_CONSTRUCTS
         + SNIFFER_CONSTRUCTS
+        + CARVING_CONSTRUCTS
         + _enchants()
         + (CASTING,)
         + smelt_fuel_constructs()

@@ -64,7 +64,7 @@ CRAFT_SECONDS_TABLE = 4.96
 STRUCTURE_FIND_SECONDS = 1.0
 
 # 打碎一个陶罐：陶罐很脆，一下就没，成本在「在结构里找到它」。
-# 人工测试（n=28）1.78s，与现值接近。**当前没有任何调用方**，改它不影响产出。
+# 人工测试（n=28）1.78s，与现值接近。
 POT_SECONDS = 1.8
 
 # 用桶舀一只水生生物：下水、对准、右键。人工测试（n=27）3.06s，
@@ -73,6 +73,8 @@ SCOOP_SECONDS = 3.1
 
 # 剪一次羊毛：走近、右键。人工测试（n=28）2.50s。
 SHEAR_SECONDS = 2.5
+# 徒手挖南瓜：硬度 1.0、不要求工具，`1.0 × 1.5` 秒。
+PUMPKIN_BREAK_SECONDS = 1.5
 
 # 挤一次奶：走近、右键（拿桶）。人工测试（n=28）1.57s。
 MILK_SECONDS = 1.6
@@ -185,6 +187,10 @@ SPAWNER_SECONDS_PER_MOB = SPAWNER_WAIT_SECONDS / (
 # **不要拿 `SPAWNER_WAIT_SECONDS` 给它**：那是 `mob_spawner` 的 200–800 tick。
 TRIAL_SPAWNER_WAIT_SECONDS = 2.0
 TRIAL_SPAWNER_DEFAULT_TOTAL_MOBS = 6.0
+
+# 普通试炼刷怪笼打完一轮吐出钥匙的概率：`TrialSpawnerConfig` 默认的两张表
+# （钥匙、补给）权重各 1。
+TRIAL_SPAWNER_DEFAULT_KEY_SHARE = 0.5
 TRIAL_SPAWNER_COOLDOWN_SECONDS = 1800.0
 
 # 袭击每一波之间的间隙：上一波清干净、下一波在村外刷出来、玩家跑过去。
@@ -635,6 +641,21 @@ UNDERWATER_WATER_SHARE = 0.5
 # 这是 vanilla 的合成规则，不是可调参数。
 FULL_FRAME = 10.0
 
+# 末地主岛上会出现的方块；末地的其它方块都长在约 1000 格虚空外的外岛。
+# 按生成机制登记，不按密度猜：外岛的末地城会伸进主岛群系的边缘，
+# 统计里 `the_end` 群系也能数到紫珀块。
+END_MAIN_ISLAND_BLOCKS = frozenset(
+    {
+        "minecraft:end_stone",
+        "minecraft:obsidian",
+        "minecraft:iron_bars",
+        "minecraft:bedrock",
+        "minecraft:torch",
+        "minecraft:wall_torch",
+        "minecraft:dragon_egg",
+    }
+)
+
 # 末地传送门框架有几格：12 格，四角不需要。
 END_FRAME_BLOCKS = 12.0
 
@@ -642,8 +663,18 @@ END_FRAME_BLOCKS = 12.0
 # `random.nextFloat() > 0.9F`。
 END_FRAME_PREFILLED_SHARE = 0.1
 
-# 开门平均还要补几个末影之眼（期望 10.8）。
+# 框架上平均还缺几个末影之眼（期望 10.8）。
 END_FRAME_EYES = END_FRAME_BLOCKS * (1.0 - END_FRAME_PREFILLED_SHARE)
+
+# 找要塞要扔几次末影之眼。远处两次交汇出方向、走近再扔一次确认；**估计值**，没有实测。
+END_LOCATE_THROWS = 3.0
+
+# 每次扔出后碎掉的概率：`EyeOfEnder` 的 `surviveAfterDeath = random.nextInt(5) > 0`。
+EYE_BREAK_SHARE = 0.2
+
+# 开一次末地门平均要备几个末影之眼（期望 11.4）= 框架缺口 + 定位时碎掉的。
+# 两项方向相反，只算其中一项都会偏：只算缺口偏低，按 12 格全补又没有来由。
+END_PORTAL_EYES = END_FRAME_EYES + END_LOCATE_THROWS * EYE_BREAK_SHARE
 
 # 废弃传送门平均还缺几块门框黑曜石：13 个模板解析出来的等权均值
 # （`templates.py` 在每种模板里找最像门框的窗口，缺口 1–7 块）。

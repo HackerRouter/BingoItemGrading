@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from bingo_grading import mining_facts
 from bingo_grading.stats import store as stats_store
 
 from .recipes import RecipesMixin
@@ -55,9 +56,16 @@ class CaseContext(RecipesMixin, ExposureMixin, MiningMixin, StructuresMixin, Pat
     _templated_cache: frozenset | None = field(default=None, repr=False, compare=False)
 
 
+    # 「哪些结构变体实测过实体」的全集，给 `structure_mob_sources` 当平均的分母。
+    _entity_listed_cache: frozenset | None = field(default=None, repr=False, compare=False)
+
+
     @classmethod
     def load(cls, path: Path, dimension: str = "minecraft:overworld") -> "CaseContext":
-        return cls(store=stats_store.load(path), dimension=dimension)
+        ctx = cls(store=stats_store.load(path), dimension=dimension)
+        if ctx.store.pack_versions():
+            mining_facts.use_pack(ctx.pack_version())
+        return ctx
 
 
     # ---------------------------------------------------------------- 配方事实

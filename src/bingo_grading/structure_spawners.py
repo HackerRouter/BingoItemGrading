@@ -93,3 +93,40 @@ def trial_spawner_total_mobs(mob: str, pack: str | None) -> float:
         if value and value > 0:
             return float(value)
     return gamedata.TRIAL_SPAWNER_DEFAULT_TOTAL_MOBS
+
+
+@lru_cache(maxsize=8)
+def trial_eject_profile(pack: str | None, tier: str, table: str) -> tuple[float, float]:
+    """一只试炼刷怪笼打完一轮：`(平均刷几只, 吐出这张表的概率)`。
+
+    各配置等权平均。普通档的配置不写 `eject_tables`，用原版默认：钥匙与补给各一半。
+    """
+    totals: list[float] = []
+    shares: list[float] = []
+    resolved = paths.spawner_config_facts(pack) if pack else None
+    if resolved is not None and resolved.layer != paths.MISSING and resolved.path.exists():
+        for line in resolved.path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            payload = json.loads(line).get("payload") or {}
+            if payload.get("tier") != tier:
+                continue
+            total = (payload.get("difficulty") or {}).get("total_mobs")
+            if not isinstance(total, (int, float)) or total <= 0:
+                total = gamedata.TRIAL_SPAWNER_DEFAULT_TOTAL_MOBS
+            totals.append(float(total))
+            weights = {
+                str(row.get("table")): float(row.get("weight") or 0.0)
+                for row in payload.get("eject_tables") or ()
+                if isinstance(row, dict)
+            }
+            if sum(weights.values()) > 0:
+                shares.append(weights.get(table, 0.0) / sum(weights.values()))
+            else:
+                shares.append(gamedata.TRIAL_SPAWNER_DEFAULT_KEY_SHARE)
+    if not totals:
+        return (
+            gamedata.TRIAL_SPAWNER_DEFAULT_TOTAL_MOBS,
+            gamedata.TRIAL_SPAWNER_DEFAULT_KEY_SHARE,
+        )
+    return sum(totals) / len(totals), sum(shares) / len(shares)

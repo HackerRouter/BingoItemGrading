@@ -476,3 +476,92 @@ def test_loot_tag_entry_is_expanded(tmp_path: Path) -> None:
     without = expect("minecraft:entities/thing", tables)
     assert without.per_item == {}
     assert any("tag 条目未展开" in note for note in without.unsupported)
+
+
+def test_measured_table_missing_from_templates_is_kept(tmp_path: Path) -> None:
+    """不祥宝库的表模板里没有、实测有：补进来；重叠结构的地牢箱子不补。"""
+    known = {"minecraft:chests/trial_chambers/reward": 2.0}
+    same = structure_import._same_family
+    assert same("minecraft:chests/trial_chambers/reward_ominous", known)
+    assert same("minecraft:chests/ancient_city_ice_box", ["minecraft:chests/ancient_city"])
+    assert not same("minecraft:chests/simple_dungeon", known)
+    assert not same("minecraft:chests/simple_dungeon", ["minecraft:chests/ancient_city"])
+
+
+def test_doctor_spots_snapshot_from_the_old_importer() -> None:
+    """一条起点数都没有才算旧快照；个别结构没并入是正常的。"""
+    from types import SimpleNamespace
+
+    from bingo_grading.cli.commands.misc import _stale_structure_import
+
+    bare = SimpleNamespace(value={"loot_tables_per_start": {"minecraft:chests/a": 1.0}})
+    merged = SimpleNamespace(value={**bare.value, "starts": 4})
+    assert _stale_structure_import([bare, bare])
+    assert not _stale_structure_import([bare, merged])
+    assert not _stale_structure_import([SimpleNamespace(value={"starts": 1})])
+    assert not _stale_structure_import([])
+
+
+def test_enchanted_equipment_pays_for_its_levels() -> None:
+    """附魔装备在底价上加抽到的附魔等级数（5–19，平均 12），一组封顶。"""
+    step = {
+        "type": "minecraft:enchant_with_levels",
+        "include_additional_cost_component": True,
+        "levels": {"type": "minecraft:uniform", "min": 5, "max": 19},
+    }
+
+    def price(base: int, *steps: dict) -> float:
+        offer = trade_import._offer(
+            {
+                "wants": [{"id": "minecraft:emerald", "count": base}],
+                "gives": {"id": "minecraft:diamond_boots", "count": 1},
+                "conditional": {"given_item_modifier": list(steps)},
+            }
+        )
+        return offer["wants"][0]["count"]
+
+    assert price(8, step, {"type": "minecraft:filtered"}) == 20
+    assert price(8, {**step, "include_additional_cost_component": False}) == 8
+    assert price(60, step) == 64
+    assert price(8, {**step, "levels": 7}) == 15
+
+
+def test_legacy_trades_come_from_the_graph_rules() -> None:
+    """1.18 没有 `trade.jsonl`，报价写在规则的 meta 里。"""
+    from bingo_grading.sources.classify import subject_of
+    from bingo_grading.sources.graph import Rule
+
+    def rule(gives: str, paid: list[str], counts: list[int], **meta) -> Rule:
+        return Rule(
+            id=f"code:villager_trades:{gives}",
+            head=f"item:minecraft:{gives}",
+            body=("assume:villager_trade", *(f"item:minecraft:{name}" for name in paid)),
+            soft=(),
+            kind="yield",
+            family="code/villager_trades",
+            meta={"give_count": 1, "max_uses": 12, "xp": 5, "pay_counts": counts, **meta},
+        )
+
+    boots = rule("chainmail_boots", ["emerald"], [1], profession="armorer", level=2)
+    rules = [
+        boots,
+        rule("diamond_boots", ["emerald"], [8], profession="armorer", level=4,
+             shape="EnchantedItemForEmeralds"),
+        rule("enchanted_book", ["emerald", "book"], [18, 1], profession="librarian", level=1,
+             shape="EnchantBookForEmeralds"),
+        rule("sea_pickle", ["emerald"], [2], profession="wandering_trader", level=1),
+        rule("broken", ["emerald", "book"], [1], profession="armorer", level=1),
+    ]
+    rows, report = trade_import.build_from_rules(rules, pack_version="old")
+    offers = {row.subject: row.value["offers"] for row in rows}
+    assert set(offers) == {
+        "minecraft:armorer/2", "minecraft:armorer/4", "minecraft:librarian/1",
+        "minecraft:wandering_trader",
+    }
+    assert report["offers"] == 4
+    assert offers["minecraft:armorer/2"][0]["wants"] == [{"id": "minecraft:emerald", "count": 1}]
+    assert offers["minecraft:armorer/4"][0]["wants"][0]["count"] == 20
+    assert offers["minecraft:librarian/1"][0]["wants"][0]["count"] == trade_import.LEGACY_BOOK_PRICE
+    # 来源索引与报价的 subject 要对得上。
+    assert subject_of(boots, "trade") == "armorer/2"
+    assert subject_of(rules[3], "trade") == "wandering_trader"

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Sequence
-from bingo_grading import gamedata
+from bingo_grading import gamedata, mining_facts
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import ActionBundle, craft, craft_seconds, seconds, smelt
 from bingo_grading.plan import Action, Requirement
@@ -14,7 +15,7 @@ from bingo_grading.sources import constructs as _constructs
 from bingo_grading.sources import index as source_index
 
 from .blocks import _block, _sweep_tables
-from .common import MAX_DEPTH, SMELT_SERIALIZERS, _short, default_index
+from .common import MAX_DEPTH, MAX_INGREDIENT_CHOICES, SMELT_SERIALIZERS, _short, default_index
 from .graph import GraphActions
 from .loot import _loot, _suspicious
 from .mobs import _mob, _shear
@@ -48,6 +49,7 @@ def build(
     只覆盖「建图」这一段。
     """
     pack = pack or ctx.pack_version()
+    mining_facts.use_pack(pack)
     header, records = source_index.read(index_path or default_index(pack))
     by_item: dict[str, list[source_index.SourceRecord]] = {}
     for record in records:
@@ -127,12 +129,15 @@ def build(
                 key = (item, position)
                 if key not in seen_conversions:
                     seen_conversions.add(key)
-                    action = _from_conversion(
-                        conversion, ctx, result, position, pack
-                    )
-                    result.emit(action)
-                for name, _ in conversion.inputs:
-                    visit(name, depth + 1)
+                    for number, variant in enumerate(_ingredient_variants(conversion), 1):
+                        result.emit(
+                            _from_conversion(
+                                variant, ctx, result, position, pack, variant=number
+                            )
+                        )
+                for variant in _ingredient_variants(conversion):
+                    for name, _ in variant.inputs:
+                        visit(name, depth + 1)
             # 4. 成片资源的浇铸/转换（黑曜石要这一条）
             if item not in seen_transforms:
                 seen_transforms.add(item)
@@ -233,6 +238,11 @@ def _emit_construct(
         for name, qty in construct.inputs
         if _constructs.placeholder_prefix(name) is None
     ]
+    # 燃料表是各版本通用的：这个版本没有的（1.18 的竹板、樱花木板）不生成动作。
+    if construct.product == _constructs.SMELT_FUEL and any(
+        ctx.item_registered(name) is False for name, _qty in fixed
+    ):
+        return
     # 普通输入先递归，让它们自己的来源出生。
     for name, _qty in fixed:
         visit(name, depth + 1)
@@ -426,14 +436,48 @@ _HANDLERS = {
 # ---------------------------------------------------------------- 配方链
 
 
+def _ingredient_variants(conversion: facts.Conversion) -> list[facts.Conversion]:
+    """「任选一种材料」的配方按每种材料各展开一条，由引擎比价。
+
+    `conversion.inputs` 只取每个槽的第一个候选：火把会固定用煤，哪怕木炭更便宜。
+    只展开候选不超过 `MAX_INGREDIENT_CHOICES` 种的槽（煤/木炭、红/棕蘑菇）；
+    木板、羊毛这类几十选一的标签各成员差价很小，展开只会把图撑大，仍取代表。
+    候选集合相同的槽用同一种材料，一次只换一组。
+    """
+    out = [conversion]
+    seen = {conversion.inputs}
+    groups = dict.fromkeys(
+        choices
+        for choices in conversion.candidates
+        if 1 < len(choices) <= MAX_INGREDIENT_CHOICES
+    )
+    for group in groups:
+        for member in group[1:]:
+            counts: dict[str, float] = {}
+            for choices, qty in zip(conversion.candidates, conversion.slot_qty):
+                name = member if choices == group else choices[0]
+                counts[name] = counts.get(name, 0.0) + qty
+            inputs = tuple(sorted(counts.items()))
+            if inputs not in seen:
+                seen.add(inputs)
+                out.append(replace(conversion, inputs=inputs))
+    return out
+
+
 def _from_conversion(
     conversion: facts.Conversion,
     ctx: CaseContext,
     result: GraphActions,
     position: int,
     pack: str,
+    *,
+    variant: int = 1,
 ) -> Action | None:
-    """一条配方折算 → 一个动作（熔炼带时间，组装只花手工）。"""
+    """一条配方折算 → 一个动作（熔炼带时间，组装只花手工）。
+
+    `variant` 是同一配方的第几种材料选法，从 2 起在动作 ID 后加 `~2`。
+    """
+    suffix = f"#{position}" + (f"~{variant}" if variant > 1 else "")
     inputs = dict(conversion.inputs)
     if not inputs:
         result.uncovered[f"配方无原料:{conversion.output}"] += 1
@@ -463,14 +507,14 @@ def _from_conversion(
             item=conversion.output,
             raw=raw,
             batch=float(conversion.yields),
-            action_id=f"smelt:{_short(conversion.output)}#{position}",
+            action_id=f"smelt:{_short(conversion.output)}{suffix}",
             serializer=conversion.serializer,
             station=conversion.station,
         )
         return action
     return craft(
         result.bundle,
-        action_id=f"craft:{_short(conversion.output)}#{position}",
+        action_id=f"craft:{_short(conversion.output)}{suffix}",
         yields=yields,
         inputs=inputs,
         cost=seconds(

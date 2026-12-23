@@ -894,31 +894,36 @@ class _Search:
         return best
 
 
-def _take_surplus(node: WholeChoice, stock: dict[str, float]) -> bool:
+def _take_surplus(node: WholeChoice, stock: dict[tuple[str, str], float]) -> bool:
     """`node` 的需求能否整份由同一动作先前的余量供给；能就扣掉。
+
+    余量按（动作，物品）记：跑一趟箱子会出很多种东西，多出来的远古残骸
+    不能当升级模板用。
 
     只认**同一动作**：来源黑名单（`forbid` / `forbid_needs`）在选来源时已经判过，
     换成别的动作的余量可能绕过它。余量不够整份时照常付费，不做部分抵扣——
     那会改变调用次数，进而改变整棵子树。
     """
-    left = stock.get(node.action_id, 0.0)
+    key = (node.action_id, node.item)
+    left = stock.get(key, 0.0)
     if not node.action_id or left <= 0 or left < node.need - _EPS:
         return False
-    stock[node.action_id] = max(0.0, left - node.need)
+    stock[key] = max(0.0, left - node.need)
     return True
 
 
-def _put_surplus(node: WholeChoice, stock: dict[str, float]) -> None:
+def _put_surplus(node: WholeChoice, stock: dict[tuple[str, str], float]) -> None:
     """动作**做完之后**才放出余量，自己的前置不能预支自己的产出。"""
     if node.surplus > _EPS and node.action_id:
-        stock[node.action_id] = stock.get(node.action_id, 0.0) + node.surplus
+        key = (node.action_id, node.item)
+        stock[key] = stock.get(key, 0.0) + node.surplus
 
 
 def _paid_cost(node: WholeChoice, paid: set[str]) -> float:
     """只给完整候选树比价。沿用 dedupe_once_costs 的前序扣费及求和顺序，
     只有胜出的路线才需要构造带 already_paid 和方差的展示树。
     """
-    stock: dict[str, float] = {}
+    stock: dict[tuple[str, str], float] = {}
     stack: list[tuple[WholeChoice, bool]] = [(node, False)]
     values: list[float] = []
     while stack:
@@ -1016,7 +1021,7 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
         return root
 
     paid: set[str] = set()
-    stock: dict[str, float] = {}
+    stock: dict[tuple[str, str], float] = {}
     stack: list[tuple[WholeChoice, bool]] = [(root, False)]
     built: list[WholeChoice] = []
     while stack:

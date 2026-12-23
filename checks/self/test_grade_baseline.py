@@ -77,8 +77,13 @@ def write_baseline(payload_path: Path, target: Path = GRADE_BASELINE) -> int:
     return len(rows)
 
 
+@requires(GRADE_BASELINE.exists() or GRADE_BASELINE_META.exists(), "缺少全库评分基线参考")
 def test_baseline_reference_exists_and_well_formed() -> None:
-    """参考 CSV 的表头与唯一性；它是本文件唯一的对照物，不能悄悄变成坏文件。"""
+    """参考 CSV 的表头与唯一性；它是本文件唯一的对照物，不能悄悄变成坏文件。
+
+    两个文件都没有 = 这台机器还没建过基线（不入库），按套件约定跳过并告警；
+    只有一个 = 参考残缺，要报错。
+    """
     assert GRADE_BASELINE.exists(), f"缺基线参考：{GRADE_BASELINE}"
     assert GRADE_BASELINE_META.exists(), f"缺基线参考指纹：{GRADE_BASELINE_META}"
     with GRADE_BASELINE.open(encoding="utf-8", newline="") as handle:

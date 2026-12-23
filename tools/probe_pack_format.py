@@ -24,6 +24,9 @@ MCMETA = next(
     paths.REF_COLLECTOR / ".server" / "missing" / "pack.mcmeta",
 )
 
+if not MCMETA.is_file():
+    raise SystemExit(f"没有地形包原件：{paths.REF_COLLECTOR}/.server/*/world/datapacks/（采集侧跑过一次才有）")
+
 lines: list[str] = []
 
 

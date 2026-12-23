@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from bingo_grading.case.context import CaseContext
+import pytest
+
+from bingo_grading.case.context import CaseContext, structures
 from bingo_grading.case.sources import ActionBundle
 from bingo_grading.sources import index as source_index
 from bingo_grading.sources.actions.graph import GraphActions
 from bingo_grading.sources.actions.loot import _loot
+from bingo_grading.sources.knowledge import StructureMaps
 from bingo_grading.stats.model import WorldStat, WorldStatStore
 
 SET = "minecraft:buried_treasures"
@@ -31,7 +34,10 @@ def _row(stat_type: str, subject: str, value: dict, condition: str = "") -> Worl
     )
 
 
-def test_missing_density_is_reported_as_density_gap() -> None:
+def test_missing_density_is_reported_as_density_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 集合 → 变体的映射平时由统计快照派生；这里直接给出，测试不依赖本机的 `data/`。
+    maps = StructureMaps(members=((SET, ("minecraft:buried_treasure",)),))
+    monkeypatch.setattr(structures, "_structure_maps", lambda pack: maps)
     store = WorldStatStore()
     # Chest counts and per-chest yields exist, structure spacing does not.
     store.add(

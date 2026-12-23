@@ -21,6 +21,8 @@ from functools import lru_cache
 from . import paths
 
 AXE = "minecraft:axe"
+# 1.21 之前没有 `block_transformer`，同一件事写在代码表里：`PREVIOUS_BY_BLOCK` 是除锈。
+UNRUST_TABLE = "WeatheringCopper.java#PREVIOUS_BY_BLOCK"
 BLOCK_PREFIX = "block:minecraft:"
 WAXED = "waxed_"
 MAX_STAGE = 3
@@ -80,7 +82,8 @@ def load(pack: str | None = None, override: str | None = None) -> dict[str, Oxid
             if not line.strip():
                 continue
             payload = json.loads(line).get("payload") or {}
-            if payload.get("transformer") != AXE:
+            transformer = str(payload.get("transformer") or "")
+            if transformer != AXE and not transformer.endswith(UNRUST_TABLE):
                 continue
             rusty = _block_name(payload.get("from"))
             fresh = _block_name(payload.get("to"))

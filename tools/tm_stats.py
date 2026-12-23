@@ -570,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         "health": health(events),
         "constants": report,
     }
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"events={len(events)} skipped={skipped} -> {out}")

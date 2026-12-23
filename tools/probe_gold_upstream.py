@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-facts = root / "ref" / "RecipeAnalysis" / "output" / "26.3" / "facts"
+sys.path.insert(0, str(root / "src"))
+
+from bingo_grading import paths  # noqa: E402
+
+facts = paths.REF_RECIPE_ANALYSIS / "output" / "26.3" / "facts"
 
 TARGETS = ("minecraft:gold_ingot", "minecraft:raw_gold", "minecraft:gold_nugget")
 

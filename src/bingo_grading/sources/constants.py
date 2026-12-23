@@ -54,6 +54,8 @@ LOOT_PREFIX_TYPES: dict[str, str] = {
 # 非战利品表族 → 来源类别。
 FAMILY_TYPES: dict[str, str] = {
     "trades": "trade",
+    # 1.21 之前交易写在代码里，上游从运行期导出成规则，没有 `villager_trade` 数据文件。
+    "code/villager_trades": "trade",
     "code/drops_source": "mob_drop",
     "code/death_drops": "mob_drop",
     "code/mob_buckets": "mob_drop",

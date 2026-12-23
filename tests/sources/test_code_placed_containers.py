@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from bingo_grading import paths
-from bingo_grading.case.context import CaseContext
+from bingo_grading.case.context import CaseContext, structures
 from bingo_grading.case.context.model import _code_container_rows
+from bingo_grading.sources.knowledge import StructureMaps
 from bingo_grading.stats.model import WorldStat, WorldStatStore
 
 BURIED = "minecraft:buried_treasures"
@@ -42,6 +43,14 @@ def export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
     )
     monkeypatch.setattr(paths, "recipe_export", lambda pack: paths.Resolved(tmp_path, paths.LOCAL))
+    # 集合 → 变体的映射平时由统计快照派生；这里直接给出，测试不依赖本机的 `data/`。
+    maps = StructureMaps(
+        members=(
+            (BURIED, ("minecraft:buried_treasure",)),
+            (MINESHAFTS, ("minecraft:mineshaft", "minecraft:mineshaft_mesa")),
+        )
+    )
+    monkeypatch.setattr(structures, "_structure_maps", lambda pack: maps)
     _code_container_rows.cache_clear()
     return tmp_path
 
@@ -68,7 +77,7 @@ def _context(*rows: WorldStat) -> CaseContext:
     store = WorldStatStore()
     for row in rows:
         store.add(row)
-    return CaseContext(store=store)
+    return CaseContext(store=store, _pack_version="test")
 
 
 def test_code_placed_chest_counts_when_nothing_else_exists(export: Path) -> None:

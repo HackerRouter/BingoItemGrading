@@ -235,3 +235,10 @@ def test_render_html_is_self_contained() -> None:
     assert histogram.DIM_COLOR[histogram.EARTH] in page
     assert histogram.DIM_COLOR[histogram.END] in page
     assert "下界入口 1.40 TU" in page, "竖线要带标签"
+
+
+def test_render_html_without_any_priced_item() -> None:
+    """一件都算不出时也要能出页面，不能除以零。"""
+    meta = histogram.Meta(pack="p", items=2, scored=0, axis="cost")
+    page = histogram.render_html([], [], meta)
+    assert "2 件算不出" in page

@@ -26,6 +26,21 @@ class ContentMixin:
         return cached
 
 
+    def _entity_listed_subjects(self) -> frozenset:
+        """实测过刷怪笼或实体的结构变体（只有模板行的变体看不到实体）。"""
+        cached = self._entity_listed_cache
+        if cached is None:
+            cached = frozenset(
+                row.subject
+                for row in self.store.of_type("structure_content")
+                if row.value.get("starts")
+                or row.value.get("entities_per_start")
+                or row.value.get("spawners_per_start")
+            )
+            self._entity_listed_cache = cached
+        return cached
+
+
     def structure_block_sources(
         self, block: str, *, dimension: str | None = None
     ) -> list[tuple[str, float, str]]:
@@ -48,13 +63,17 @@ class ContentMixin:
         只有实测行的结构（矿井、要塞、试炼大厅这些没有可解析模板的硬编码部件）
         才退回实测，并在 label 里标出「含地形」。
 
-        同一集合有多个变体时按变体取平均（等权，与箱数同口径）。
+        同一集合有多个变体时按变体取平均（权重见 `variant_weights`，与箱数同口径）。**没有这个方块的
+        变体按 0 参与平均**：下界砖只在要塞里，「最近的下界建筑」有一半是堡垒遗迹。
+
+        只收与集合同一维度的变体：`ruined_portal_nether` 的黑石、石英在下界，
+        不能按「走到主世界的废弃传送门」计价。
 
         **挂墙变体也认**：龙头 / 头颅在结构里通常以 `*_wall_head`、`*_wall_skull`
         的形态生成（末地船船头挂的是 `dragon_wall_head`），而物品来自破掉它。
         只按 `dragon_head` 查会一个也找不到，于是「末地船有龙头」这件事实被漏掉。
         """
-        maps = _structure_maps()
+        maps = _structure_maps(self.pack_version())
         variant_to_set: dict[str, str] = {}
         for set_id, variants in maps.members:
             for variant in variants:
@@ -67,6 +86,8 @@ class ContentMixin:
         templated = self._templated_subjects()
         # `{集合: {变体: (每处个数, 口径)}}`
         values: dict[str, dict[str, tuple[float, str]]] = {}
+        # 有方块清单的变体（平均的分母）：`{集合: {变体: 口径}}`。
+        listed: dict[str, dict[str, str]] = {}
         for row in self.store.of_type("structure_content"):
             if scope is not None and row.dimension not in ("", scope):
                 continue
@@ -74,15 +95,20 @@ class ContentMixin:
             if source != "template" and row.subject in templated:
                 continue
             blocks = row.value.get("blocks_per_start") or {}
+            set_id = variant_to_set.get(row.subject)
+            if set_id is None or not blocks:
+                continue
+            if row.dimension and row.dimension != self.structure_dimension(set_id):
+                continue
+            kinds = listed.setdefault(set_id, {})
+            if kinds.get(row.subject) != "template":
+                kinds[row.subject] = source
             amount = sum(
                 float(blocks[name])
                 for name in names
                 if isinstance(blocks.get(name), (int, float)) and blocks[name] > 0
             )
             if amount <= 0:
-                continue
-            set_id = variant_to_set.get(row.subject)
-            if set_id is None:
                 continue
             bucket = values.setdefault(set_id, {})
             previous = bucket.get(row.subject)
@@ -97,7 +123,14 @@ class ContentMixin:
             }
             chosen = template_variants or per_variant
             suffix = "" if template_variants else "（实测口径，含地形）"
-            average = sum(amount for amount, _ in chosen.values()) / len(chosen)
+            variants = [
+                name
+                for name, source in listed[set_id].items()
+                if not template_variants or source == "template"
+            ]
+            average = self.variant_average(
+                {name: chosen[name][0] if name in chosen else 0.0 for name in variants}
+            )
             label = (
                 "、".join(
                     f"{name.split(':')[-1]}={amount:g}"
@@ -107,6 +140,24 @@ class ContentMixin:
                 else next(iter(chosen))
             )
             out.append((set_id, average, label + suffix))
+        return out
+
+
+    def structure_mob_variants(self, mob: str, structure_set: str, kind: str) -> dict[str, float]:
+        """这个集合里哪几个变体有它的 `kind` 刷怪笼：`{变体: 一处里有的机率}`。
+
+        平均每处不到 1 个就不是处处都有（堡垒遗迹的岩浆怪笼只在宝藏室，每处 0.2 个），
+        机率按 `min(1, 每处个数)` 计。
+        """
+        key = f"{kind}|{mob.split(':', 1)[-1]}"
+        out: dict[str, float] = {}
+        for member in _structure_maps(self.pack_version()).members_of(structure_set):
+            if not structure_spawners.allowed(member, key):
+                continue
+            for row in self.store.of("structure_content", member):
+                amount = (row.value.get("spawners_per_start") or {}).get(key)
+                if isinstance(amount, (int, float)) and amount > 0:
+                    out[member] = max(out.get(member, 0.0), min(1.0, float(amount)))
         return out
 
 
@@ -128,17 +179,23 @@ class ContentMixin:
         这是敌对生物唯一可信的静态来源：自然界密度依赖玩家活动与光照，
         扫描量不出来（C17 已撤回），但「这个结构里有几只」是结构事实。
         """
-        maps = _structure_maps()
+        maps = _structure_maps(self.pack_version())
         variant_to_set: dict[str, str] = {}
         for set_id, variants in maps.members:
             for variant in variants:
                 variant_to_set[variant] = set_id
         mob_name = mob.split(":", 1)[-1]
         values: dict[str, dict[str, float]] = {}
+        # 集合 → 有内容行的变体：没有这个生物的变体按 0 参与平均。
+        listed: dict[str, set[str]] = {}
         for row in self.store.of_type("structure_content"):
             set_id = variant_to_set.get(row.subject)
             if set_id is None:
                 continue
+            if row.dimension and row.dimension != self.structure_dimension(set_id):
+                continue
+            if row.subject in self._entity_listed_subjects():
+                listed.setdefault(set_id, set()).add(row.subject)
             for key, amount in (row.value.get("spawners_per_start") or {}).items():
                 kind, _, name = key.partition("|")
                 if not name or name != mob_name:
@@ -166,9 +223,27 @@ class ContentMixin:
         out: list[tuple[str, float, str, str]] = []
         for compound, per_variant in sorted(values.items()):
             set_id, _, kind = compound.partition("|")
-            average = sum(per_variant.values()) / len(per_variant)
+            variants = {*per_variant, *listed.get(set_id, ())}
+            average = self.variant_average(
+                {name: per_variant.get(name, 0.0) for name in variants}
+            )
             out.append((set_id, average, next(iter(per_variant)), kind))
         return out
+
+
+    def trial_spawners_per_site(self, structure_set: str) -> float:
+        """每处有几个试炼刷怪笼（各变体等权平均）；没有返回 0。"""
+        counts = [
+            sum(
+                float(amount)
+                for key, amount in (row.value.get("spawners_per_start") or {}).items()
+                if key.startswith("trial_spawner|") and isinstance(amount, (int, float))
+            )
+            for member in _structure_maps(self.pack_version()).members_of(structure_set)
+            for row in self.store.of("structure_content", member)
+        ]
+        counts = [value for value in counts if value > 0]
+        return sum(counts) / len(counts) if counts else 0.0
 
 
     def structure_entity_per_site(
@@ -180,7 +255,7 @@ class ContentMixin:
         只体现为 `entities_per_start["minecraft:item_frame"] = 0.44`——
         即约 44% 的末地城带船。要拿一个鞘翅平均得跑 1/0.44 处。
         """
-        members = _structure_maps().members_of(structure_set)
+        members = _structure_maps(self.pack_version()).members_of(structure_set)
         if not members:
             return None
         dimension = dimension or self.dimension

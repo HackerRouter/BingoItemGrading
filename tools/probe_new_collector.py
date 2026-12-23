@@ -1,4 +1,4 @@
-"""查看新版采集产物：target 头部、biome-ore、biome-patch 结构。"""
+"""查看新版采集产物：target 头部、ore-stats、biome-patch 结构。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def dump(name: str, limit: int = 2600) -> None:
 
 
 dump("summary.json", 3000)
-dump("biome-ore.json", 3500)
+dump("ore-stats.overworld.json", 3500)
 dump("biome-patch.json", 3000)
 
 out = Path(sys.argv[2])

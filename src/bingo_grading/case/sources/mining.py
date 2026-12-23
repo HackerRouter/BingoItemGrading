@@ -166,11 +166,9 @@ def _search_blocks(
         return None
     blocks = batch / entries_per_block if entries_per_block > 0 else batch
     distance = 0.5 * math.sqrt(256.0 * blocks / per_chunk)
-    break_seconds = mining_facts.break_seconds(
-        break_block or "stone",
-        material=gamedata.UNDERGROUND_MINING_MATERIAL,
-        fallback="stone",
-    )
+    # 走过去挖的是**方块自己**，不是围岩（与 `surface_block_parts` 同一口径）：
+    # 树叶 0.1 秒、黑曜石 9 秒，都按石头的 0.4 秒算会一头高估、一头低估。
+    break_seconds = mining_facts.break_seconds(block, fallback=break_block or "stone")
     cost = (
         distance * units.TU_PER_BLOCK_RUN
         + blocks * break_seconds / units.SECONDS_PER_TU

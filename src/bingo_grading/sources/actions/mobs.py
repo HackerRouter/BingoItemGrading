@@ -17,7 +17,7 @@ from .capabilities import (
     _ensure_capability,
     access_capability,
 )
-from .common import _short, cost_cv
+from .common import _node_table, _short, cost_cv
 from .graph import GraphActions
 
 
@@ -354,13 +354,21 @@ def _froglight_drop(
     if result.visit is not None:
         result.visit("minecraft:tadpole_bucket", 0)
     cap = _ensure_capability(
-        ctx, result, once_caps, "minecraft:nether_complexes", route=""
+        ctx,
+        result,
+        once_caps,
+        "minecraft:nether_complexes",
+        route="",
+        variants=ctx.structure_mob_variants(
+            "minecraft:magma_cube", "minecraft:nether_complexes", "mob_spawner"
+        ),
     )
+    if cap is None:
+        return
     requires: list[Requirement] = [
-        Requirement("minecraft:tadpole_bucket", 1.0, MODE_ONCE)
+        Requirement("minecraft:tadpole_bucket", 1.0, MODE_ONCE),
+        Requirement(cap, 1.0, MODE_ONCE),
     ]
-    if cap:
-        requires.append(Requirement(cap, 1.0, MODE_ONCE))
     waiting = seconds(max(gamedata.SPAWNER_SECONDS_PER_MOB, gamedata.KILL_SECONDS))
     result.emit(
         Action(
@@ -407,6 +415,37 @@ def _unmodeled_charged_creeper_drop(
     )
 
 
+# 1.21 之前没有 `charged_creeper/*` 表，这几种头颅的掉落写在各生物类的 `dropCustomDeathLoot`
+# 里，前提同样是被闪电苦力怕炸死。
+LEGACY_CHARGED_HEADS = frozenset(
+    {"minecraft:creeper_head", "minecraft:skeleton_skull", "minecraft:zombie_head"}
+)
+
+
+# 1.20.5 之前鳞甲叫 `scute`，掉落写在 `Turtle` 类里，没有 `gameplay/turtle_grow` 这张表。
+LEGACY_SCUTE = "minecraft:scute"
+
+
+def _legacy_scute(record: source_index.SourceRecord, result: GraphActions) -> None:
+    """旧版鳞甲：不是打海龟掉的，是小海龟长大时蜕的 1 个，与 `turtle_scute` 同一口径。"""
+    node = _node_table("minecraft:gameplay/turtle_grow")
+    if result.visit is not None:
+        for name, _qty in node.per_use:
+            result.visit(name, 1)
+    result.emit(
+        Action(
+            action_id=f"{node.action_prefix}:{_short(record.item)}:turtle_grow",
+            item=record.item,
+            cost=seconds(node.seconds),
+            yields={record.item: 1.0},
+            requires=tuple(Requirement(name, qty, MODE_PER_USE) for name, qty in node.per_use),
+            overhead=((f"wait:{node.action_prefix}:turtle_grow", seconds(node.wait_once)),),
+            label=f"{node.note}；一起等 {node.wait_once / 60:.0f} 分钟，只等一次",
+            source="game_rule:turtle_grow",
+        )
+    )
+
+
 def _mob(
     record: source_index.SourceRecord,
     ctx: CaseContext,
@@ -415,7 +454,9 @@ def _mob(
     once_caps: set[str],
 ) -> Action | None:
     """生物掉落：找到一只、打死、拿走它的掉落。"""
-    if record.subject.startswith("minecraft:charged_creeper/"):
+    if record.subject.startswith("minecraft:charged_creeper/") or (
+        record.family == "code/death_drops" and record.item in LEGACY_CHARGED_HEADS
+    ):
         _unmodeled_charged_creeper_drop(record, result)
         return None
     if record.item in _FROGLIGHT_FROG_VARIANTS:
@@ -445,6 +486,9 @@ def _mob(
     if record.family == "bridge/entity_behaviour":
         # 挤奶/取蜜：容器对生物或方块用一下，不是击杀。
         return _mob_interact(record, ctx, result)
+    if record.item == LEGACY_SCUTE:
+        _legacy_scute(record, result)
+        return None
     per_kill = _effective_per_kill(record, ctx, pack)
     if per_kill <= 0:
         result.uncovered[f"缺每次掉落期望({_short(record.subject)}):{record.item}"] += 1
@@ -642,7 +686,9 @@ def _special_mob(
         Action(
             action_id=f"special:{_short(record.item)}:{_short(mob)}",
             item=record.item,
-            cost=seconds(wait + gamedata.KILL_SECONDS),
+            cost=seconds(gamedata.KILL_SECONDS),
+            # 熬夜是一次性的：不睡觉就每晚都刷，打第二只不用再熬三天。
+            overhead=((f"wait:{_short(mob)}", seconds(wait)),),
             yields={record.item: per_kill},
             requires=_smelt_requirement(record, result),
             label=(
@@ -682,6 +728,10 @@ def _raid_mob(
     # 它的真实来源是袭击队长（前哨站/巡逻队），走 `kill:` 或刷怪权重那条路。
     if record.item == "minecraft:ominous_bottle":
         return 0
+    # 袭击只在村庄触发。先确保行程已建好，否则路费会随建图顺序变成 0。
+    village = _ensure_capability(ctx, result, once_caps, "minecraft:villages", route="surface")
+    if village is None:
+        return 0
     travel = result.bundle.provenance.get("travel:minecraft:villages")
     travel_cost = travel.value if travel is not None else 0.0
     if ctx.item_registered("minecraft:ominous_bottle") is False:
@@ -696,7 +746,10 @@ def _raid_mob(
         result.visit(trigger, 0)
     requires: tuple[Requirement, ...] = (
         *_smelt_requirement(record, result),
-        Requirement(trigger, 1.0, MODE_ONCE),
+        # 不祥之瓶喝掉就没了，每打一场要一瓶；前哨站则是「去过就行」。
+        Requirement(
+            trigger, 1.0, MODE_ONCE if trigger.startswith("capability:") else MODE_PER_USE
+        ),
     )
     kill = seconds(gamedata.KILL_SECONDS)
     gap = seconds(gamedata.RAID_WAVE_SECONDS)
@@ -760,10 +813,21 @@ def _structure_mob_placed(
     pack_version = pack or ctx.pack_version()
     made = 0
     for structure, per_start, variant, kind in placed:
-        cap = _ensure_capability(ctx, result, once_caps, structure, route="")
-        requires: tuple[Requirement, ...] = _smelt_requirement(record, result)
-        if cap:
-            requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
+        # 刷怪笼要先找到有它的那种变体；`entities` / `spawned` 是「跑一趟打完」，
+        # `per_start` 已经按变体平均过，路费按集合算。
+        hosts = (
+            ctx.structure_mob_variants(mob, structure, kind) if kind.endswith("spawner") else None
+        )
+        if hosts:
+            # 「有没有」已经算进路程，找到的那一处至少有一个。
+            per_start = max(1.0, per_start)
+        cap = _ensure_capability(ctx, result, once_caps, structure, route="", variants=hosts)
+        if cap is None:
+            continue
+        requires: tuple[Requirement, ...] = (
+            *_smelt_requirement(record, result),
+            Requirement(cap, 1.0, MODE_ONCE),
+        )
         travel = result.bundle.provenance.get(f"travel:{structure}")
         travel_cost = travel.value if travel is not None else 0.0
         base_id = (
@@ -779,14 +843,16 @@ def _structure_mob_placed(
             #
             # 行程已在 `cost` 里、每趟都付，所以前置只挂「开门」，不挂结构行程：
             # 再挂一次等于第一趟付两遍。与 `_structure_batches` 同一口径。
-            if cap:
-                requires = _smelt_requirement(record, result)
-                dimension = ctx.structure_dimension(structure)
-                access = access_capability(dimension, structure)
-                if access is not None:
-                    resolved = _ensure_access(ctx, result, once_caps, dimension, access)
-                    requires = (*requires, Requirement(resolved or access, 1.0, MODE_ONCE))
-            rounds = max(1.0, per_start)
+            requires = _smelt_requirement(record, result)
+            dimension = ctx.structure_dimension(structure)
+            access = access_capability(dimension, structure)
+            if access is not None:
+                resolved = _ensure_access(ctx, result, once_caps, dimension, access)
+                requires = (*requires, Requirement(resolved or access, 1.0, MODE_ONCE))
+            #
+            # `per_start` 小于 1（有的变体没有它）时按期望计，不能抬成 1 只：
+            # 那等于宣称每一处都有。
+            rounds = per_start
             cost = travel_cost + seconds(gamedata.KILL_SECONDS) * rounds
             yields = rounds * per_kill
             label = (
@@ -897,22 +963,38 @@ def _structure_mob_weighted(
     就是「刷出来的是它」的机率，所以要拿一只平均得打死 `W / w` 只。
     每只按「等一只 + 打一只」计。
 
-    **这里的等待不是刷怪笼**：结构刷怪表覆盖的是区域自然刷怪（下界要塞的
-    凋灵骷髅、海底神殿的远古守卫者、堡垒的岩浆怪），没有 200–800 tick 的
+    **区域自然刷怪**（要塞的凋灵骷髅、海底神殿的守卫者）没有 200–800 tick 的
     确定性延迟，受 mobcap 与光照影响，所以周期用 `NATURAL_SPAWN_SECONDS`，
-    与 `_biome_mob_weighted` 同一口径。
+    与 `_biome_mob_weighted` 同一口径。写在结构模板里的（堡垒宝藏室的岩浆怪、
+    府邸的蜘蛛）其实是刷怪笼，周期用 `SPAWNER_SECONDS_PER_MOB`。
 
     这是 `monument` → 守卫者、`fortress` → 凋灵骷髅这类来源唯一的入口：
     它们的容器内容全空（H3），只能靠刷怪权重算。
     """
     made = 0
-    # 等一只的周期与击杀并行，取大者；与群系刷怪退路同一口径。
-    cycle = seconds(max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS))
-    for set_id, weight, total, category in ctx.structure_spawn_weights(mob):
-        cap = _ensure_capability(ctx, result, once_caps, set_id, route="")
-        requires: tuple[Requirement, ...] = _smelt_requirement(record, result)
-        if cap:
-            requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
+    seen: set[str] = set()
+    for route in ctx.structure_spawn_routes(mob):
+        set_id, weight, total, category = (
+            route.structure_set, route.weight, route.total, route.category
+        )
+        cap = _ensure_capability(
+            ctx, result, once_caps, set_id, route="", variants=route.hosts
+        )
+        if cap is None:
+            continue
+        requires: tuple[Requirement, ...] = (
+            *_smelt_requirement(record, result),
+            Requirement(cap, 1.0, MODE_ONCE),
+        )
+        action_id = f"haunt:{_short(record.item)}:{_short(mob)}:{_short(set_id)}:pool"
+        if action_id in seen:
+            # 同一集合的另一条来源（机率更低、但路更近）。
+            action_id += ":" + "+".join(_short(name) for name in sorted(route.hosts))
+        seen.add(action_id)
+        per_mob = (
+            gamedata.SPAWNER_SECONDS_PER_MOB if route.is_spawner else gamedata.NATURAL_SPAWN_SECONDS
+        )
+        cycle = seconds(max(per_mob, gamedata.KILL_SECONDS))
         share = weight / total
         kills = max(1.0, round(1.0 / share, 2))
         # 行程由上面的 `once` 前置承担：到了就在里面一直等，不随件数重付。
@@ -920,7 +1002,7 @@ def _structure_mob_weighted(
         # 同 `_biome_mob_weighted`：打死 `kills` 只里只有一只是目标生物。
         yields = per_kill
         action = Action(
-            action_id=f"haunt:{_short(record.item)}:{_short(mob)}:{_short(set_id)}:pool",
+            action_id=action_id,
             item=record.item,
             cost=cost,
             yields={record.item: yields},
@@ -928,7 +1010,7 @@ def _structure_mob_weighted(
             label=(
                 f"在 {_short(set_id)} 里等刷怪（{_short(mob)} 占 {category or '同类'}"
                 f" 权重的 {share * 100:.0f}%，平均打死 {kills:.2f} 只才出 1 只；"
-                f"{kills * max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS):g}s"
+                f"{kills * max(per_mob, gamedata.KILL_SECONDS):g}s"
                 f"（等待与击杀取大者）），"
                 f"这只掉 {per_kill:g} 个"
             ),

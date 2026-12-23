@@ -608,6 +608,20 @@ def test_leftover_too_small_is_not_partially_credited() -> None:
     assert c.cost == pytest.approx(1 + 2 + 3 + 40 + 40)
 
 
+def test_leftover_of_one_item_does_not_supply_another() -> None:
+    """一趟箱子出两种东西：多出来的甲不能抵掉对乙的需求，哪怕动作是同一个。"""
+    aset, solved = _solved([
+        Action("craft:t", "minecraft:t", 1, {"minecraft:t": 1},
+               requires=(Requirement("debris", 3, MODE_PER_USE),
+                         Requirement("template", 1, MODE_PER_USE))),
+        Action("loot:site", "debris", 40, {"debris": 5, "template": 1}),
+    ])
+    c = whole_choice(aset, solved.curves, "minecraft:t", 1.0, want_children=True)
+    assert [n.action_id for n in c.children] == ["loot:site", "loot:site"]
+    assert [n.from_surplus for n in c.children] == [False, False]
+    assert c.cost == pytest.approx(1 + 40 + 40)
+
+
 def test_action_cannot_consume_its_own_leftover() -> None:
     """余量在动作做完之后才放出：种出 3 个的那次播种，种子不能来自它自己。"""
     aset, solved = _solved([

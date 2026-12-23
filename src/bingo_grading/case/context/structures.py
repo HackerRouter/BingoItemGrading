@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Mapping
 
-from bingo_grading import gamedata, mining_facts, paths, units
+from bingo_grading import gamedata, mining_facts, paths, structure_placement, units
 from bingo_grading.mining import CHUNK_FOOTPRINT
 from .model import Sourced, WATER_BLOCKS, _code_container_rows, _structure_maps
 
@@ -50,7 +51,7 @@ class StructuresMixin:
         *,
         dimension: str | None = None,
     ) -> Sourced | None:
-        """某结构集合「每处能开几个箱」——取它的各个变体等权平均。
+        """某结构集合「每处能开几个箱」——取它的各个变体平均（权重见 `variant_weights`）。
 
         密度是按集合测的（`minecraft:villages`），箱数是按变体测的
         （`minecraft:village_plains` 每处 2.30 个），两边靠
@@ -58,7 +59,7 @@ class StructuresMixin:
         没有正值的变体不按 0 参与平均，也不用常量顶上。
         """
         dimension = dimension or self.dimension
-        members = _structure_maps().members_of(structure_set)
+        members = _structure_maps(self.pack_version()).members_of(structure_set)
         if not members:
             return None
         values: dict[str, float] = {}
@@ -68,25 +69,57 @@ class StructuresMixin:
             for row in self.store.of("structure_content", member)
             if row.dimension in ("", dimension)
         ]
+        rough: dict[str, float] = {}
         for row in candidates:
             per_start = row.value.get("containers_per_start")
+            target = values
             if not (isinstance(per_start, (int, float)) and per_start > 0):
-                # 模板分析产出的行只给 `containers`（同一口径、字段名不同），
-                # 两批都要收，否则 40 个变体会被当成「缺箱数」。
+                # 实测行的 `containers` 就是每实例；模板行的 `containers` 是**每模板**
+                # 平均，整个集合都没有每实例数据时才用它兜底。
                 per_start = row.value.get("containers")
+                if row.value.get("source") == "template":
+                    target = rough
             if isinstance(per_start, (int, float)) and per_start > 0:
-                values[row.subject] = max(values.get(row.subject, 0.0), float(per_start))
+                target[row.subject] = max(target.get(row.subject, 0.0), float(per_start))
+        values = values or rough
         if not values:
             return None
-        average = sum(values.values()) / len(values)
+        average = self.variant_average(values)
         detail = (
-            f"{len(values)}/{len(members)} 个变体的每处容器数等权平均："
+            f"{len(values)}/{len(members)} 个变体的每处容器数平均："
             + "、".join(
                 f"{name.split(':')[-1]}={value:.2f}"
                 for name, value in sorted(values.items())
             )
         )
         return Sourced(average, "structure_content:containers_per_start", detail)
+
+
+    def variant_weights(self, variants: Iterable[str]) -> dict[str, float]:
+        """「遇到的是哪个变体」的权重：按实测起点数，缺一个就全部等权。
+
+        恶地矿道实测 12 处、普通矿道 1005 处，等权会把恶地那种算成一半。
+        有的变体没有实测起点数（只有模板行）时没法比，退回等权。
+        """
+        names = list(variants)
+        starts: dict[str, float] = {}
+        for name in names:
+            for row in self.store.of("structure_content", name):
+                value = row.value.get("starts")
+                if isinstance(value, (int, float)) and value > 0:
+                    starts[name] = max(starts.get(name, 0.0), float(value))
+        if len(starts) == len(set(names)):
+            return starts
+        return {name: 1.0 for name in names}
+
+
+    def variant_average(self, values: dict[str, float]) -> float:
+        """各变体的值按 `variant_weights` 加权平均；空字典返回 0。"""
+        weights = self.variant_weights(values)
+        total = sum(weights.values())
+        if total <= 0:
+            return 0.0
+        return sum(value * weights[name] for name, value in values.items()) / total
 
 
     def loot_tables_per_site(
@@ -106,40 +139,90 @@ class StructuresMixin:
         数据来自 `structure_content.loot_tables`（采集侧按结构实测的分表箱数）。
         """
         dimension = dimension or self.dimension
-        members = _structure_maps().members_of(structure_set)
+        members = _structure_maps(self.pack_version()).members_of(structure_set)
         if not members:
             return None
-        values: dict[str, float] = {}
-        candidates = [
-            row
-            for member in members
-            for row in self.store.of("structure_content", member)
-            if row.dimension in ("", dimension)
-        ]
-        for row in candidates:
-            # 两种口径，分母不同，不能混用：
-            #   `loot_tables_per_start` = 每**实例**（起点）这张表几个箱 ← 要这个
-            #   `loot_tables`           = 每**模板**这张表几个箱（模板行的原有字段）
-            # 模板行的 `loot_tables` 分母是模板总数，一个实例由多个模板拼成，
-            # 直接拿来当「一趟开几个」会把堡垒遗迹的宝藏箱从 5.7 压到 0.17。
-            tables_per_start = row.value.get("loot_tables_per_start") or {}
-            per_start = tables_per_start.get(table)
-            if not (isinstance(per_start, (int, float)) and per_start > 0):
-                per_start = (row.value.get("loot_tables") or {}).get(table)
-            if isinstance(per_start, (int, float)) and per_start > 0:
-                values[row.subject] = max(values.get(row.subject, 0.0), float(per_start))
-        if not values:
+        breakdown = self._table_breakdown(members, dimension)
+        values = {name: float(tables.get(table, 0.0)) for name, tables in breakdown.items()}
+        if not any(value > 0 for value in values.values()):
             return None
-        average = sum(values.values()) / len(values)
+        average = self.variant_average(values)
         detail = (
-            f"{len(values)}/{len(members)} 个变体中 {table.split('/')[-1]} "
-            f"每处出现次数等权平均："
+            f"{sum(1 for value in values.values() if value > 0)}/{len(values)} 个变体有 "
+            f"{table.split('/')[-1]}，每处出现次数平均（没有的按 0）："
             + "、".join(
                 f"{name.split(':')[-1]}={value:g}"
                 for name, value in sorted(values.items())
+                if value > 0
             )
         )
         return Sourced(average, "structure_content:loot_tables", detail)
+
+
+    def _table_breakdown(
+        self, members: Iterable[str], dimension: str
+    ) -> dict[str, dict[str, float]]:
+        """每个变体的分表箱数：`{变体: {表: 每处几个}}`，没有分表数据的变体不出现。
+
+        三种来源，分母不同，不能混用：
+
+        1. 模板行的 `loot_tables_per_start`：每**实例**这张表几个箱；
+        2. 实测行的 `loot_tables`：同样是每实例；
+        3. 模板行的 `loot_tables`：每**模板**几个。一个实例由多个模板拼成，拿它当
+           「一趟开几个」会把堡垒遗迹的宝藏箱从 5.7 压到 0.17。只有整个集合都没有
+           前两种时才用它兜底。
+        """
+        exact: dict[str, dict[str, float]] = {}
+        rough: dict[str, dict[str, float]] = {}
+        for member in members:
+            for row in self.store.of("structure_content", member):
+                if row.dimension not in ("", dimension):
+                    continue
+                per_start = row.value.get("loot_tables_per_start")
+                target = exact
+                if not per_start:
+                    per_start = row.value.get("loot_tables")
+                    if row.value.get("source") == "template":
+                        target = rough
+                bucket: dict[str, float] = {
+                    name: float(amount)
+                    for name, amount in (per_start or {}).items()
+                    if isinstance(amount, (int, float)) and amount > 0
+                }
+                if not bucket:
+                    continue
+                merged = target.setdefault(member, {})
+                for name, amount in bucket.items():
+                    merged[name] = max(merged.get(name, 0.0), amount)
+        return exact or rough
+
+
+    def table_count(
+        self, structure_set: str, table: str, *, dimension: str | None = None
+    ) -> Sourced | None:
+        """跑一趟这个结构能开几个**这张表**的容器；不确定时返回 `None`。
+
+        分表数据里没有这张表，分两种情况：
+
+        - 结构自己的其它表都数到了，唯独没有它：它不是这里的容器（`reward_common`
+          是 `reward` 的子表，`spawners/…` 由刷怪笼吐出）。返回 `None`，**不能**退回
+          容器总数——试炼大厅一处 99 个容器，25 张表各按 99 个入账会凭空多出十几倍产出。
+        - 结构自己的表一张都没数到（矿道的箱子被采集侧记成了 `simple_dungeon`）：
+          退回容器总数。
+        """
+        dimension = dimension or self.dimension
+        found = self.loot_tables_per_site(structure_set, table, dimension=dimension)
+        if found is not None:
+            return found
+        maps = _structure_maps(self.pack_version())
+        breakdown = self._table_breakdown(maps.members_of(structure_set), dimension)
+        if any(
+            maps.set_for_table(name) == structure_set
+            for tables in breakdown.values()
+            for name in tables
+        ):
+            return None
+        return self.containers_per_site(structure_set, dimension=dimension)
 
 
     def code_placed_tables_per_site(
@@ -154,7 +237,7 @@ class StructuresMixin:
         `sites` counts per structure piece, so it is only used when the structure has
         neither measured nor template content.
         """
-        members = set(_structure_maps().members_of(structure_set))
+        members = set(_structure_maps(self.pack_version()).members_of(structure_set))
         if not members:
             return None
         if any(self.store.of("structure_content", member) for member in members):
@@ -320,20 +403,104 @@ class StructuresMixin:
         )
 
 
+    def variant_share(self, structure_set: str, variants: Mapping[str, float]) -> float:
+        """最近一处就有要找的东西的机率（0–1）：`Σ 是这个变体的机率 × 这个变体里有的机率`。
+
+        变体机率优先按数据包的放置规则算（`structure_placement.variant_shares`）；缺规则或缺
+        群系占比时退回 `variant_weights`（实测起点数，再退等权）。
+        """
+        members = _structure_maps(self.pack_version()).members_of(structure_set)
+        if not variants:
+            return 1.0
+        shares = (
+            structure_placement.variant_shares(
+                self.pack_version(),
+                structure_set,
+                self._biome_fractions(self.structure_dimension(structure_set)),
+            )
+            or self.variant_weights(members)
+            if len(members) > 1
+            else {name: 1.0 for name in members}
+        )
+        total = sum(shares.values())
+        share = sum(value * variants.get(name, 0.0) for name, value in shares.items())
+        return min(1.0, share / total) if share > 0 else 1.0
+
+
     def nearest_distance(
-        self, structure_set: str, *, dimension: str | None = None
+        self,
+        structure_set: str,
+        *,
+        dimension: str | None = None,
+        variants: Mapping[str, float] | None = None,
     ) -> Sourced | None:
-        """到达某结构集的期望最近距离（格）。"""
+        """到达某结构集的期望最近距离（格）。
+
+        统计给的是「起点到起点」的最近邻。两种情况要改用放置规则：
+
+        - 同心环（末地要塞）绕着世界原点放，两座相距多远与走多远无关；
+        - 只有某几个 `variants` 才有要找的东西时（烈焰人只在下界要塞、岩浆怪笼只在有
+          宝藏室的堡垒），最近一处未必有。`variants` 是 `{变体: 里面有的机率}`。密度降为占比 `p` 倍，平面上的最近距离就是 `1/√p` 倍。
+        """
         dimension = dimension or self.dimension
+        found = self._set_distance(structure_set, dimension)
+        share = self.variant_share(structure_set, variants) if found and variants else 1.0
+        if found is None or share >= 1.0:
+            return found
+        names = "、".join(sorted(name.split(":")[-1] for name in variants))
+        return Sourced(
+            found.value / math.sqrt(share),
+            found.source,
+            f"{found.detail} ÷ √{share:.2f}（只有 {names} 才有）",
+        )
+
+
+    def _biome_fractions(self, dimension: str) -> dict[str, float]:
+        """某维度各群系的面积占比。"""
+        return {
+            row.biome: float(row.value["area_fraction"])
+            for row in self.store.of_type("biome_patch")
+            if row.dimension == dimension
+            and isinstance(row.value.get("area_fraction"), (int, float))
+        }
+
+
+    def _feature_distance(self, structure_set: str, dimension: str) -> Sourced | None:
+        """稀有地形特征（沙漠水井）按 `placed_feature` 的稀有度推距离。"""
+        for variant in _structure_maps(self.pack_version()).members_of(structure_set):
+            if structure_placement.rarity_chance(self.pack_version(), variant) is None:
+                continue
+            distance = structure_placement.feature_distance(
+                self.pack_version(), variant, self._biome_fractions(dimension)
+            )
+            if distance is not None:
+                return Sourced(
+                    distance, "placed_feature:rarity_filter", f"{variant} 按生成稀有度推"
+                )
+        return None
+
+
+    def _set_distance(self, structure_set: str, dimension: str) -> Sourced | None:
+        if dimension == self.structure_dimension(structure_set):
+            ring = structure_placement.ring_distance(self.pack_version(), structure_set)
+            if ring is not None:
+                return Sourced(
+                    ring, "structure_set:concentric_rings", f"{structure_set} 第一圈里最近一座离原点"
+                )
         for row in self.store.of("structure_density", structure_set):
             if row.dimension != dimension:
                 continue
             distance = row.value.get("expected_nearest_distance")
             if distance is None:
                 continue
+            # 只扫到两三处时，「最近邻」是那几处之间的距离，说明不了密度。
+            if row.value.get("source") == "feature" and row.confidence == "low":
+                derived = self._feature_distance(structure_set, dimension)
+                if derived is not None:
+                    return derived
             detail = f"{structure_set} expected_nearest_distance（{row.scope_level}）"
             return Sourced(float(distance), "structure_density", detail)
-        return None
+        return self._feature_distance(structure_set, dimension)
 
 
     def travel(self, distance: float, *, underground: bool, underwater: bool = False) -> Sourced:
@@ -365,7 +532,7 @@ class StructuresMixin:
         等权平均会得到 0.46 把整个集合判成陆地，而实际遇到的几乎都是水下那种。
         没有 `starts` 的行（模板行）按 1 计权。
         """
-        members = _structure_maps().members_of(structure_set)
+        members = _structure_maps(self.pack_version()).members_of(structure_set)
         if not members:
             return None
         shares: list[tuple[float, float]] = []

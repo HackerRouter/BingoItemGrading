@@ -563,10 +563,7 @@ def to_path_graph(
 def _has_drawn_source(graph: PathGraph, item: str) -> bool:
     """这个物品在图里有没有实线来源（虚线只是「还有候选没画」的计数）。"""
     key = _item_key(item)
-    return any(
-        destination == key and tag not in graph.dashed
-        for _source, destination, tag in graph.edges
-    )
+    return any(edge[1] == key and edge not in graph.dashed for edge in graph.edges)
 
 
 def _has_cycle(step: Step) -> bool:

@@ -347,13 +347,31 @@ class MiningMixin:
         samples = [
             (float(row.value.get("air_exposed") or 0.0), row) for row in rows
         ]
-        samples = [(value, row) for value, row in samples if value > 0]
-        if not samples:
-            return None
+        biome_travel = 0.0
         if block in self.biome_specific_ores(dimension=dimension):
-            exposed, row = max(samples, key=lambda item: item[0])
-            detail = f"{row.biome} 暴露最多"
+            # 专门去某个群系要付路费（与 `mining()` 同一口径），所以按「路费 + 找首片 +
+            # 挖一块」挑群系，不是只挑暴露最多的——那等于免费出现在 `stony_peaks`。
+            best: tuple[float, float, float, str] | None = None
+            for value, row in samples:
+                if value <= 0:
+                    continue
+                travel = 0.0
+                if row.biome:
+                    found = self.biome_search_cost(row.biome, include_descent=False)
+                    if found is None:
+                        continue
+                    travel = found[0].value
+                total = travel + (
+                    _find_distance(value) + 16.0 / value
+                ) * units.TU_PER_BLOCK_RUN
+                if best is None or total < best[0]:
+                    best = (total, value, travel, row.biome)
+            if best is None:
+                return None
+            _, exposed, biome_travel, biome = best
+            detail = f"专门去 {biome}，路费 {biome_travel:.2f} TU" if biome else "全图"
         else:
+            # 暴露数为 0 的群系也是样本；剔掉它们会把中位数抬高。
             exposed = statistics.median([value for value, _ in samples])
             detail = f"{len(samples)} 个群系的暴露数中位"
         if exposed <= 0:
@@ -375,7 +393,8 @@ class MiningMixin:
         if find_distance is None:
             find_distance = _find_distance(exposed)
         approach = (
-            find_distance * units.TU_PER_BLOCK_RUN
+            biome_travel
+            + find_distance * units.TU_PER_BLOCK_RUN
             + depth * units.TU_PER_BLOCK_RUN * gamedata.UNDERGROUND_MOVE_FACTOR
         )
         break_seconds = mining_facts.break_seconds(

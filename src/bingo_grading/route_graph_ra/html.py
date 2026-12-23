@@ -12,7 +12,7 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from ..plan.explain import PathTree
+from ..plan.explain import MAX_DEPTH, PathTree
 from .adapter import to_path_graph
 from .colors import cost_cap, route_color, route_ink
 from .options import PathOptions, RunInfo
@@ -156,9 +156,8 @@ td code {{ font-size: 12.5px; }}
   「未画候选」挂在物品上（这个物品还有别的来源）；「未画路线」挂在 target 上
   （`--graph-paths` 只画了前几条整条路线）。
   <details><summary>更多（跨节点求和、深度截断、回边、并列最优）</summary>
-    <b>跨节点</b>看，把子节点的总代价直接相加可能大于父节点：批量产出的动作
-    （打一只铁傀儡给 4 个铁锭）在两个分支里各按一整次记了一次，实际一次就够；
-    一次性前置则已经去重，不会重复。
+    <b>跨节点</b>看，同一个动作可能画在两处：第一处付整次，后一处够用上次余量的记 0
+    （已付）；余量不够整份时仍按再做一次算。一次性前置同样只收一次。
     虚线框 = 展到深度上限，成本已计入、只是不再展开更下游。
     虚线<b>回边</b> = 这一步要用的东西本页正在造（如钻石块 ↔ 钻石），那一份按该物品的最优价计。
     并列最优只标红第一条，其余同价路线见下方对照表，名次会并列。
@@ -217,6 +216,7 @@ def write_outputs(
     branches: int = 0,
     max_nodes: int = 0,
     ratio_limit: float = 0.0,
+    depth: int = MAX_DEPTH,
     skipped_paths: tuple[tuple[int, float, float, str], ...] = (),
 ) -> list[str]:
     """写 `<base>.dot`，能画 SVG 时再写 `<base>.svg` 与 `<base>.html`。
@@ -238,6 +238,7 @@ def write_outputs(
         branches=branches,
         max_nodes=max_nodes,
         ratio_limit=ratio_limit,
+        depth=depth,
         skipped_paths=skipped_paths,
     )
     dot_text = build_dot(graph, PathOptions(rankdir=rankdir))

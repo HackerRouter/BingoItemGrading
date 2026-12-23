@@ -126,7 +126,7 @@ def _segment_dict(actionset, solved, segment, *, detail: bool) -> dict:
 
 
 def price_table(solved, demand: float = 1.0) -> dict[str, float]:
-    """全部可达物品的整次价格。取邻近价带用。"""
+    """全部可达物品的均摊价格（与 `cost_tu` 同口径）。取邻近价带用。"""
     table: dict[str, float] = {}
     for name in solved.curves:
         curve = solved.curve_of(name)
@@ -278,7 +278,7 @@ def _cell(node: dict) -> list[str]:
 
 def render(nodes: list[dict]) -> str:
     """对齐表格。中文按两列宽算（与 `grade.render_table` 同一套宽度规则）。"""
-    header = ["节点", "整次 TU", "段", "最便宜来源", "单价", "固定", "前置（名称×件数@总价）"]
+    header = ["节点", "均摊 TU", "段", "最便宜来源", "单价", "固定", "前置（名称×件数@总价）"]
     body = [_cell(node) for node in nodes]
     widths = [
         max(_display_width(line[index]) for line in [header, *body])

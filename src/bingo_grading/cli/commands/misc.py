@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ... import anchors as anchors_module
 from ... import config as config_module
-from ... import paths
+from ... import paths, structure_placement
 from ...sources import actionsets
 from ...sources import graph as graph_module
 from ...sources import index as source_index
@@ -87,6 +87,40 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unseen_sets(store, pack: str) -> frozenset[str]:
+    """数据包定义了、这次采样却没有密度行的结构集合。
+
+    与「改名 / 上游不再测量」不同：名字还在数据包里，只是一处也没扫到。整份快照都没有
+    密度行时说明没扫结构，不归到这里。
+    """
+    measured = {row.subject for row in store.of_type("structure_density")}
+    if not measured:
+        return frozenset()
+    defined = {entry["id"] for entry in structure_placement.structure_sets(pack)}
+    return frozenset(defined - measured)
+
+
+def _pack_paths(pack: str) -> tuple[str, ...] | None:
+    """这个版本的战利品表与结构模板路径（去掉命名空间与后缀）；没有数据包时返回 `None`。"""
+    roots = [paths.loot_tables(pack), paths.structure_templates(pack)]
+    if not any(root.exists for root in roots):
+        return None
+    return tuple(
+        file.relative_to(root.path).with_suffix("").as_posix()
+        for root in roots
+        if root.exists
+        for file in root.path.rglob("*.*")
+    )
+
+
+def _stale_structure_import(rows) -> bool:
+    """快照是不是旧导入器生成的：按实例合成过容器的模板行，没有一条带起点数。
+
+    个别结构对不上实测时本来就不并入起点数，所以要「一条都没有」才算。
+    """
+    composed = [row for row in rows if row.value.get("loot_tables_per_start")]
+    return bool(composed) and not any("starts" in row.value for row in composed)
+
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     args.label = args.label or args.pack
@@ -132,6 +166,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         else:
             checks.append(("stats-sets", True, "结构集合标识均由采集侧确认"))
+        if _stale_structure_import(store.of_type("structure_content")):
+            checks.append(
+                (
+                    "stats-import",
+                    False,
+                    "结构行由旧导入器生成（缺 `starts` 与不祥宝库的表），沉重核心等会算不出："
+                    "重跑 `bg data ingest`、`bg data loot`",
+                )
+            )
     except StatError as exc:
         checks.append(("stats", False, str(exc)))
 
@@ -208,7 +251,27 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         # `[loot_prefixes]` / `[structure_members]` 仍要人工补，漏了只静默降级
         # （整条来源缺席、跑一趟路线消失）。这里把降级变成可枚举的差集。
         if store is not None:
-            report = audit_structures(store, structures)
+            derivable = frozenset(
+                set_id
+                for set_id, variants in structures.members
+                if any(structure_placement.rarity_chance(args.pack, name) for name in variants)
+            )
+            unseen = _unseen_sets(store, args.pack) - derivable
+            if unseen:
+                checks.append(
+                    (
+                        "structure-unseen",
+                        True,
+                        f"{len(unseen)} 个集合数据包里有、采样里一处没碰到（很稀有或生成不了，"
+                        f"依赖它的路线缺席）：{'、'.join(sorted(unseen))}",
+                    )
+                )
+            report = audit_structures(
+                store,
+                structures,
+                derivable=derivable | unseen,
+                pack_paths=_pack_paths(args.pack),
+            )
             if report.clean:
                 checks.append(
                     ("structure-sets", True, f"{len(structures.members)} 个集合与统计一一对应")
@@ -257,9 +320,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     failures = [item for item in checks if not item[1]]
     for name, ok, detail in checks:
         if ok:
-            print(f"OK   {name:<16}{detail}")
+            print(f"OK   {name:<18}{detail}")
         else:
-            print(f"FAIL {name:<16}{detail}")
+            print(f"FAIL {name:<18}{detail}")
     print(f"问题数：{len(failures)}")
     return 1 if failures else 0
 
@@ -358,7 +421,11 @@ def cmd_audit(args: argparse.Namespace) -> int:
     )
     try:
         anchors = (
-            anchors_module.load_anchors(anchor_file) if anchor_file.exists() else []
+            # 别的版本的锚点拿来比只会得到假漂移。
+            anchors_module.load_anchors(anchor_file)
+            if anchor_file.exists()
+            and anchors_module.scenario_pack(anchor_file) in (None, args.pack_version)
+            else []
         )
     except anchors_module.AnchorError as exc:
         print_json({"error": str(exc)})

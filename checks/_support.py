@@ -49,6 +49,13 @@ def requires(available: bool, reason: str):
     return pytest.mark.skipif(not available, reason=reason)
 
 
+def require_sample(available: bool, reason: str) -> None:
+    """检查跑到一半才知道的前提（采样里有没有扫到某个房间）：没有就告警 + 跳过。"""
+    if not available:
+        warnings.warn(f"跳过检查（采样不足）：{reason}", UserWarning, stacklevel=2)
+        pytest.skip(reason)
+
+
 def input_digest() -> str:
     """当前场景的输入指纹（`actionsets.digest_inputs` 同一口径）。
 

@@ -11,12 +11,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from bingo_grading import paths  # noqa: E402
 from bingo_grading.loot.expect import expect  # noqa: E402
 from bingo_grading.loot.tables import load as load_tables  # noqa: E402
 
 root = Path(__file__).resolve().parents[1]
-facts = root / "ref" / "RecipeAnalysis" / "output" / "26.3" / "facts"
-data = root / "ref" / "RecipeAnalysis" / "inputs" / "26.3" / "data"
+facts = paths.REF_RECIPE_ANALYSIS / "output" / "26.3" / "facts"
+data = paths.REF_RECIPE_ANALYSIS / "inputs" / "26.3" / "data"
 
 lines: list[str] = []
 
@@ -28,7 +29,7 @@ def say(text: str = "") -> None:
 # ------------------------------------------------------------ 1. 方块掉落
 say("== 1. 方块掉落数量（代码里硬编码 4.5 / 4.0）==")
 base = data / "minecraft" / "loot_table" / "blocks"
-pack = root / "ref" / "WorldGenStatsCollector" / ".server"
+pack = paths.REF_COLLECTOR / ".server"
 tables = load_tables([p for p in (base, pack) if p.exists()])
 say(f"  加载 loot_table 目录: {base.exists()}, 共 {len(tables)} 张表")
 
@@ -63,7 +64,10 @@ for line in (facts / "trade.jsonl").read_text(encoding="utf-8").splitlines():
     if not line:
         continue
     payload = (json.loads(line).get("payload") or {})
+    # `wants` 新版是数组（主槽位在第一个），旧版是单个对象。
     wants = payload.get("wants") or {}
+    if isinstance(wants, list):
+        wants = wants[0]
     gives = payload.get("gives") or {}
     if not wants.get("id") or not gives.get("id"):
         continue

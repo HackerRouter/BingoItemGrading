@@ -1,4 +1,4 @@
-"""导出 biome-patch 单体条目与 biome-ore 的群系覆盖情况。"""
+"""导出 biome-patch 单体条目与 ore-stats 的群系覆盖情况。"""
 
 from __future__ import annotations
 
@@ -27,17 +27,17 @@ for biome in biomes:
         f"meanArea={patches.get('meanAreaBlocks')} open={biome.get('openSurfaceShare')}"
     )
 
-ore = json.loads((run / "biome-ore.json").read_text(encoding="utf-8"))
+ore = json.loads((run / "ore-stats.overworld.json").read_text(encoding="utf-8"))
 ores = ore["result"]["minecraft:overworld"]
-lines.append("\n=== biome-ore result 顶层键")
+lines.append("\n=== ore-stats result 顶层键")
 lines.append(json.dumps({k: (type(v).__name__) for k, v in ores.items()}, ensure_ascii=False, indent=1))
 lines.append(f"\n群系数 {len(ores.get('biomes') or [])}，reliableBiomes={ores.get('reliableBiomes')} minChunks={ores.get('minChunks')}")
-lines.append("\n=== biome-ore 每个群系的矿石数与非零矿种")
+lines.append("\n=== ore-stats 每个群系的矿石数与非零矿种")
 for biome in ores.get("biomes") or []:
     nonzero = {
-        name: round(cell["avgPerChunk"], 4)
-        for name, cell in (biome.get("ores") or {}).items()
-        if cell.get("count")
+        name: round(cell.get("avgPerChunk") or 0.0, 4)
+        for name, cell in (biome.get("exposure") or {}).items()
+        if cell.get("count") or cell.get("avgPerChunk")
     }
     lines.append(
         f"{biome['id']:<42} chunks={biome.get('chunks'):<6} reliable={biome.get('reliable')} "

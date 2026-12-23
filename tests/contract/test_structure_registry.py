@@ -209,6 +209,22 @@ def test_missing_structure_sets_file_raises(tmp_path: Path) -> None:
         )
 
 
+def test_old_run_falls_back_to_the_datapack_sets(tmp_path: Path) -> None:
+    """旧采集运行没有 `structure-sets.json`：用数据包的集合定义，结果相同。"""
+    run, worldgen, templates = _fixture(tmp_path)
+    common = dict(
+        pack_version="99.9", run_dir=run, worldgen_facts=worldgen, template_facts=templates
+    )
+    expected = reg.derive(**common)
+    listed = run / "structure-sets.json"
+    sets = tuple(json.loads(listed.read_text(encoding="utf-8"))["sets"])
+    listed.unlink()
+    registry = reg.derive(**common, pack_sets=sets)
+    assert (registry.members, registry.spacing) == (expected.members, expected.spacing)
+    assert registry.template_prefixes == expected.template_prefixes
+    assert registry.derived_from[0] == "datapack/worldgen/structure_set"
+
+
 def test_dump_and_load_roundtrip(tmp_path: Path) -> None:
     run, worldgen, templates = _fixture(tmp_path)
     registry = reg.derive(

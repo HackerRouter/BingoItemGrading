@@ -132,8 +132,19 @@ def _sample(values: tuple[str, ...], limit: int = 5) -> str:
     return head + ("…" if len(values) > limit else "")
 
 
-def audit(store: WorldStatStore, maps: StructureMaps) -> StructureAudit:
-    """统计产物与 TOML 登记表的双向对账。"""
+def audit(
+    store: WorldStatStore,
+    maps: StructureMaps,
+    *,
+    derivable: frozenset[str] = frozenset(),
+    pack_paths: tuple[str, ...] | None = None,
+) -> StructureAudit:
+    """统计产物与 TOML 登记表的双向对账。
+
+    `derivable` 是没有密度行也能从放置规则推出距离的集合，不算缺口。
+    `pack_paths` 是这个版本的全部战利品表与模板路径：TOML 各版本共用，1.18 没有试炼大厅，
+    它的前缀一条也匹配不到，不算拼错。不给就不做这层区分。
+    """
     density_rows = store.of_type("structure_density")
     jigsaw_sets = {
         row.subject for row in density_rows if row.value.get("source") != FEATURE_SOURCE
@@ -158,7 +169,9 @@ def audit(store: WorldStatStore, maps: StructureMaps) -> StructureAudit:
     }
 
     prefix_sets = {
-        set_id for _, set_id in (*maps.loot_prefixes, *maps.template_prefixes)
+        set_id
+        for prefix, set_id in (*maps.loot_prefixes, *maps.template_prefixes)
+        if pack_paths is None or any(path.startswith(prefix) for path in pack_paths)
     }
 
     return StructureAudit(
@@ -168,7 +181,7 @@ def audit(store: WorldStatStore, maps: StructureMaps) -> StructureAudit:
         unregistered_variants=tuple(sorted(content_variants - variants)),
         unmapped_tables=tuple(sorted(unmapped)),
         stale_members=tuple(
-            sorted(registered - jigsaw_sets - feature_sets - WITHOUT_DENSITY)
+            sorted(registered - jigsaw_sets - feature_sets - WITHOUT_DENSITY - derivable)
         ),
         dangling_prefix_sets=tuple(sorted(prefix_sets - registered)),
     )

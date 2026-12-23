@@ -6,8 +6,12 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-text = (ROOT / "src" / "bingo_grading" / "stats" / "importers" / "worldgen.py").read_text(
-    encoding="utf-8"
+# 导入器已按分析器族拆成一个包，把各文件接起来找函数。
+text = "\n".join(
+    path.read_text(encoding="utf-8")
+    for path in sorted(
+        (ROOT / "src" / "bingo_grading" / "stats" / "importers" / "worldgen").glob("*.py")
+    )
 )
 
 names = [

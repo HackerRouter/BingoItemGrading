@@ -263,3 +263,17 @@ def test_subgraph_of_missing_item_is_empty() -> None:
 
 def subgraph_of(actionset: ActionSet, item: str) -> ActionSet:
     return actionsets.subgraph(actionset, item)
+
+
+@pytest.mark.parametrize("name", ["spatial.jsonl.gz", "structure_sets.json", "facts.jsonl"])
+def test_digest_tracks_every_snapshot_file(tmp_path: Path, name: str) -> None:
+    """密度统计压缩成 `.gz` 存：漏掉它，数据更新后旧图不会被判过期。"""
+    index = tmp_path / "source_index.jsonl"
+    index.write_text("{}\n", encoding="utf-8")
+    stats = tmp_path / "stats"
+    stats.mkdir()
+    (stats / name).write_bytes(b"1")
+    kwargs = {"pack": "test", "index_path": index, "stats_path": stats}
+    before = actionsets.digest_inputs(**kwargs)
+    (stats / name).write_bytes(b"2")
+    assert actionsets.digest_inputs(**kwargs) != before

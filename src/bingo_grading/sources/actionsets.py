@@ -21,7 +21,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from bingo_grading import paths
+from bingo_grading import paths, structure_placement
 from bingo_grading.plan import Action, ActionSet
 
 ACTIONS_SCHEMA = 1
@@ -33,7 +33,7 @@ ACTIONS_SCHEMA = 1
 # 下列改动要 +1：`sources/actions/*` 的动作生成、`case/context/*` 的取值口径、
 # 全库 targets 的取法（例如把纯配方物品纳入）。只改求解/计价（`plan/*`、
 # `grade.py`）不影响落盘图，不用动。
-BUILD_POLICY = 6  # 1：初始；2：全库 targets 含只有配方的物品；3：烹饪工时/站点；4：来源带 subject；5：剩余族补 subject；6：刷怪路费改 once、刷怪笼按批计
+BUILD_POLICY = 8  # 1：初始；2：全库 targets 含只有配方的物品；3：烹饪工时/站点；4：来源带 subject；5：剩余族补 subject；6：刷怪路费改 once、刷怪笼按批计；7：末地门计入定位碎眼、结构变体按出现次数平均、宝库要钥匙、外岛方块要过虚空等；8：末地要塞按同心环、只在部分变体里的刷怪按变体占比算路程、查不到路程的结构不再当成免费到达、沙漠水井按稀有度、结构映射与破坏时间按版本取、旧版代码表里的变换与交易、雕刻南瓜
 
 # 头部里用到的键。写盘与读盘共用，避免两处各写一遍。
 _HEADER_KEYS = (
@@ -84,13 +84,16 @@ def _relative(path: Path) -> str:
 def digest_inputs(*, pack: str, index_path: Path, stats_path: Path) -> str:
     """图所依赖的全部输入文件的指纹。
 
-    目录只取 `*.jsonl`（统计快照是多文件快照），文件直接算。
+    统计快照是多文件目录：命名事实 `*.jsonl`、压缩的空间测量 `*.jsonl.gz`、
+    `meta.json` 与派生的结构映射 `structure_sets.json` 都算。
     缺失的文件也进指纹：数据补齐之后必须重建，不能沿用旧的「缺失」结论。
     """
     candidates: list[Path] = [Path(index_path), Path(stats_path)]
     if Path(stats_path).is_dir():
         candidates.extend(sorted(Path(stats_path).glob("*.jsonl")))
+        candidates.extend(sorted(Path(stats_path).glob("*.jsonl.gz")))
         candidates.append(Path(stats_path) / "meta.json")
+        candidates.append(Path(stats_path) / "structure_sets.json")
     # 上游可达性图直接提供方块变换（`transmutes` 边），配方事实提供折算比例。
     candidates.append(Path(paths.recipe_analysis(pack).path) / "graph.json")
     for resolved in (
@@ -99,9 +102,22 @@ def digest_inputs(*, pack: str, index_path: Path, stats_path: Path) -> str:
         paths.tag_facts(pack),
         paths.template_facts(pack),
         paths.serializer_stations(pack),
+        paths.mining_facts(pack),
+        paths.mining_tool_materials(pack),
+        paths.registry_facts(pack),
+        paths.worldgen_facts(pack),
+        paths.components_facts(pack),
+        paths.spawner_config_facts(pack),
+        paths.block_transform_facts(pack),
     ):
         candidates.append(Path(resolved.path))
+    # 掉落表别名、代码放置的容器、模板出现次数、附魔定义：建图时直接读，不经过统计快照。
+    candidates.append(Path(paths.recipe_analysis(pack).path) / "facts" / "code_link.jsonl")
+    candidates.append(Path(paths.recipe_export(pack).path) / "structure_containers.jsonl")
+    candidates.extend(sorted(Path(paths.collector_run(pack).path).glob("structure-interior.*.json")))
+    candidates.extend(sorted(paths.datapack(pack).path.glob("*/enchantment/*.json")))
     candidates.extend(sorted(paths.KNOWLEDGE_ROOT.glob("*.toml")))
+    candidates.extend(structure_placement.input_files(pack))
 
     hasher = hashlib.sha256()
     # 构建策略也算输入：同一批文件配上不同的生成逻辑，产出的图不是同一张。

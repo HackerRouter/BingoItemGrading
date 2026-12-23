@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from .biomes import _autocorr_tier  # noqa: F401  测试直接验证分档
 from .model import (
+    DEFAULT_DIMENSION,
     LAVA_SUBJECT,
     ImportError_,
     ImportResult,
@@ -47,6 +48,7 @@ from .model import (
 from .reader import import_run, read_target
 
 __all__ = [
+    "DEFAULT_DIMENSION",
     "ImportError_",
     "ImportResult",
     "LAVA_SUBJECT",

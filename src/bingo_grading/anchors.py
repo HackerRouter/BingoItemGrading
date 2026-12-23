@@ -124,6 +124,14 @@ def load_anchors(path: Path | None = None) -> list[Anchor]:
     return anchors
 
 
+def scenario_pack(path: Path) -> str | None:
+    """锚点清单是给哪个版本登记的；没写返回 `None`。"""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    scenario = data.get("scenario") if isinstance(data, Mapping) else None
+    pack = scenario.get("pack_version") if isinstance(scenario, Mapping) else None
+    return pack if isinstance(pack, str) else None
+
+
 def producers_by_item(actions: Iterable[Mapping]) -> dict[str, list[str]]:
     """每个物品的产出动作 id 列表。"""
     producers: dict[str, list[str]] = {}

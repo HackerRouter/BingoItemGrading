@@ -59,7 +59,8 @@ def subject_of(rule: Rule, source_type: str) -> str:
         profession = rule.meta.get("profession")
         if isinstance(profession, str):
             level = rule.meta.get("level")
-            if isinstance(level, (int, str)):
+            # 旧版给流浪商人的两组报价也编了 1、2，但那不是等级。
+            if isinstance(level, (int, str)) and profession != "wandering_trader":
                 return f"{profession}/{level}"
             # 没有等级的报价（流浪商人就是这类）：按职业聚合，
             # 不能退回 `rule.id`——那会变成 `trade:data/.../*.json` 文件路径，

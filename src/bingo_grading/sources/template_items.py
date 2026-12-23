@@ -141,6 +141,10 @@ class TemplateItems:
         ]
         return float(matches[0]) if len(matches) == 1 else 0.0
 
+    def per_start(self, structure: str, template: str) -> float:
+        """某个结构变体每处出现几次这个模板；没采到返回 0。"""
+        return self._per_start(self._structures.get(structure) or {}, _local(template))
+
     def sites(self, container: str, item: str) -> tuple[Site, ...]:
         """装了 `item` 的 `container` 出现在哪些结构里、每处几个。"""
         counts = (self._refs.get(container) or {}).get(item)

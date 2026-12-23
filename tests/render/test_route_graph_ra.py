@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from bingo_grading import route_graph_ra
+from bingo_grading.route_graph_ra import adapter
 from bingo_grading.plan import MODE_PER_USE, Action, ActionSet, Requirement, solve
 from bingo_grading.plan.explain import PathTree, Step, rank_paths
 from bingo_grading.route_graph_ra.colors import (
@@ -381,6 +382,41 @@ def test_upstream_candidates_are_expanded() -> None:
     # 最优那条仍标红，候选走浓淡
     assert branched.edge_colors[("rule::p1", "item::minecraft:p", "yield:p1")] == HIGHLIGHT_COLOR
     assert branched.edge_colors[("rule::p2", "item::minecraft:p", "yield:p2")] != HIGHLIGHT_COLOR
+
+
+def test_written_graph_honours_the_depth(tmp_path) -> None:
+    """`--graph-depth` 要一路传到候选子树的展开，写出来的图随它变浅。"""
+    each = {"mode": MODE_PER_USE}
+    actionset = ActionSet(
+        "depth",
+        (
+            Action(
+                "make", "minecraft:t", 1.0, {"minecraft:t": 1.0},
+                requires=(Requirement("minecraft:p", 1.0, **each),),
+            ),
+            Action("p1", "minecraft:p", 1.0, {"minecraft:p": 1.0}),
+            Action(
+                "p2", "minecraft:p", 1.0, {"minecraft:p": 1.0},
+                requires=(Requirement("minecraft:q", 1.0, **each),),
+            ),
+            Action(
+                "q1", "minecraft:q", 1.0, {"minecraft:q": 1.0},
+                requires=(Requirement("minecraft:r", 1.0, **each),),
+            ),
+            Action("r1", "minecraft:r", 1.0, {"minecraft:r": 1.0}),
+        ),
+    )
+    solved = solve(actionset, "minecraft:t", 1.0, prune_dominated=False)
+    trees = rank_paths(actionset, solved, "minecraft:t", limit=1)
+    texts = {}
+    for depth in (1, 16):
+        base = tmp_path / f"d{depth}"
+        route_graph_ra.write_outputs(
+            base, trees, "minecraft:t", solved=solved, actionset=actionset, depth=depth
+        )
+        texts[depth] = base.with_suffix(".dot").read_text(encoding="utf-8")
+    assert "r1" in texts[16]
+    assert "r1" not in texts[1]
 
 
 def test_branch_expansion_respects_the_node_budget() -> None:
@@ -959,3 +995,16 @@ def test_dot_is_accepted_by_graphviz() -> None:
     graph = route_graph_ra.to_path_graph(trees, "minecraft:x")
     svg = route_graph_ra.dot_to_svg(route_graph_ra.build_dot(graph, route_graph_ra.PathOptions()))
     assert svg is not None and "<svg" in svg
+
+
+def test_dashed_edge_is_not_a_drawn_source() -> None:
+    """只有虚线（还有候选没画 / 回边）时，物品在图上仍是悬空的。"""
+    graph = route_graph_ra.PathGraph(target="item:x")
+    key = adapter._item_key("minecraft:x")
+    dashed = ("rule:a", key, "omitted:0")
+    solid = ("rule:b", key, "yield:b")
+    graph.edges[dashed] = ("", "")
+    graph.dashed.add(dashed)
+    assert not adapter._has_drawn_source(graph, "minecraft:x")
+    graph.edges[solid] = ("", "")
+    assert adapter._has_drawn_source(graph, "minecraft:x")

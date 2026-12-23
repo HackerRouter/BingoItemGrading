@@ -2,8 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 
+from bingo_grading.sources import template_items
 from .model import _structure_maps
+
+
+@dataclass(frozen=True)
+class SpawnRoute:
+    """结构刷怪表里的一条来源。"""
+
+    structure_set: str
+    hosts: dict[str, float]
+    """`{变体: 一处里有这个来源的机率}`；空 = 说不清是哪个变体。"""
+
+    weight: float
+    total: float
+    category: str
+    is_spawner: bool
+    """写在结构模板里的是刷怪笼，按刷怪笼的节奏刷；其余是区域自然刷怪。"""
+
 
 class MobsMixin:
     def mob_spawn_weights(self, holder: str) -> tuple[dict[str, dict], str] | None:
@@ -39,6 +57,69 @@ class MobsMixin:
         return index
 
 
+    def structure_spawn_routes(self, mob: str) -> list[SpawnRoute]:
+        """结构刷怪表里的每一条来源，机率高的在前。
+
+        同一集合可以有几条，路程各不相同：岩浆怪在要塞占 11%，到要塞就行；在堡垒遗迹
+        的宝藏室占 100%，但先要找到有宝藏室的那一处。
+        """
+        mob_name = mob.split(":", 1)[-1]
+        maps = _structure_maps(self.pack_version())
+        variant_to_set = {
+            variant: set_id for set_id, variants in maps.members for variant in variants
+        }
+        out: list[SpawnRoute] = []
+        for holder, rows in sorted(self._mob_spawn_index().items()):
+            kind, _, name = holder.partition(":")
+            if kind not in ("structure", "structure_template") or not name:
+                continue
+            target = next(
+                (value for entity, value in rows.items() if entity.split(":", 1)[-1] == mob_name),
+                None,
+            )
+            weight = target.get("weight") if target else None
+            if not isinstance(weight, (int, float)) or weight <= 0:
+                continue
+            category = str(target.get("category") or "")
+            total = sum(
+                float(value["weight"])
+                for value in rows.values()
+                if str(value.get("category") or "") == category
+                and isinstance(value.get("weight"), (int, float))
+                and value["weight"] > 0
+            )
+            if kind == "structure":
+                set_id = variant_to_set.get(name, name)
+                hosts = {name: 1.0} if name in variant_to_set else {}
+            else:
+                set_id = maps.set_for_template(name) or name
+                hosts = self._template_hosts(name, maps.members_of(set_id))
+            out.append(
+                SpawnRoute(set_id, hosts, float(weight), total, category, kind == "structure_template")
+            )
+        return sorted(out, key=lambda route: -route.weight / route.total)
+
+
+    def _template_hosts(self, template: str, members: tuple[str, ...]) -> dict[str, float]:
+        """某个模板出现在哪几个变体里：`{变体: 一处里有的机率}`。
+
+        采样里没碰到这个模板时说不清机率，按首段同名的变体处处都有计（偏近）；
+        连变体也认不出就返回空（= 都算）。
+        """
+        table = template_items.load(self.pack_version())
+        found = {
+            member: min(1.0, table.per_start(member, template))
+            for member in members
+            if table.per_start(member, template) > 0
+        }
+        if found:
+            return found
+        head = (template.partition("/structure/")[2] or template.rpartition(":")[2]).split("/", 1)[0]
+        return {
+            member: 1.0 for member in members if member.rpartition(":")[2].startswith(head)
+        }
+
+
     def structure_spawn_weights(
         self, mob: str
     ) -> list[tuple[str, float, float, str]]:
@@ -51,52 +132,14 @@ class MobsMixin:
         同类别才求和是有原因的：`monster` 与 `creature` 走不同的刷怪上限，
         不共用一个名额池，混着算会把机率押低。
         """
-        mob_name = mob.split(":", 1)[-1]
-        # 刷怪表用**变体名**（`structure:minecraft:monument`），
-        # 而行程/水下判定用**结构集合名**（`minecraft:ocean_monuments`）。
-        variant_to_set: dict[str, str] = {}
-        for set_id, variants in _structure_maps().members:
-            for variant in variants:
-                variant_to_set[variant] = set_id
-        out: dict[str, tuple[float, float, str]] = {}
-        for holder, rows in sorted(self._mob_spawn_index().items()):
-            kind, _, name = holder.partition(":")
-            if kind not in ("structure", "structure_template") or not name:
-                continue
-            if kind == "structure_template":
-                set_id = _structure_maps().set_for_template(name) or name
-            else:
-                set_id = variant_to_set.get(name, name)
-            target = None
-            for entity, value in rows.items():
-                if entity.split(":", 1)[-1] == mob_name:
-                    target = value
-                    break
-            if target is None:
-                continue
-            weight = target.get("weight")
-            if not isinstance(weight, (int, float)) or weight <= 0:
-                continue
-            category = str(target.get("category") or "")
-            total = 0.0
-            for value in rows.values():
-                if str(value.get("category") or "") != category:
-                    continue
-                other = value.get("weight")
-                if isinstance(other, (int, float)) and other > 0:
-                    total += float(other)
-            if total <= 0:
-                continue
-            share = float(weight) / total
-            previous = out.get(set_id)
-            # 同一集合可能同时有 `structure:` 与 `structure_template:` 两类 holder
-            # （堡垒的岩浆怪）。按集合只保留机率最高那条，避免动作 ID 撞车。
-            if previous is None or share > previous[0] / previous[1]:
-                out[set_id] = (float(weight), total, category)
-        return [
-            (set_id, weight, total, category)
-            for set_id, (weight, total, category) in out.items()
-        ]
+        best: dict[str, tuple[str, float, float, str]] = {}
+        # 同一集合有几条时只留机率最高的；各条的路程见 `structure_spawn_routes`。
+        for route in self.structure_spawn_routes(mob):
+            best.setdefault(
+                route.structure_set,
+                (route.structure_set, route.weight, route.total, route.category),
+            )
+        return list(best.values())
 
 
     def raid_spawns(

@@ -8,10 +8,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from bingo_grading import paths  # noqa: E402
 from bingo_grading.loot.expect import expect  # noqa: E402
 from bingo_grading.loot.tables import load  # noqa: E402
 
-tables = load([ROOT / "ref" / "RecipeAnalysis" / "inputs" / "26.3" / "data"])
+tables = load([paths.REF_RECIPE_ANALYSIS / "inputs" / "26.3" / "data"])
 print(f"表数 {len(tables)}，损坏 {len(tables.broken)}")
 
 for table_id in ("minecraft:blocks/oak_leaves", "minecraft:chests/simple_dungeon"):

@@ -327,12 +327,11 @@ def load_structure_maps(path: Path) -> StructureMaps:
 
 
 def load_structure_maps_for(
-    pack: str | None = None, *, knowledge: Path | None = None, stats: Path | None = None
+    pack: str, *, knowledge: Path | None = None, stats: Path | None = None
 ) -> StructureMaps:
     """按 pack 加载结构映射：派生文件优先，TOML 只补不可派生的部分。
 
-    `pack=None` 时用 `paths.stats_pack()` 解析（只有一个 pack 有派生文件时
-    直接用）。没有派生文件就退回纯 TOML：旧快照没有 `structure_sets.json`，
+    版本必须写明：几个版本的快照并存时猜不出该用哪一份。没有派生文件就退回纯 TOML：旧快照没有 `structure_sets.json`，
     此时要求 TOML 里仍有完整登记。
     """
     from dataclasses import replace

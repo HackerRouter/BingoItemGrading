@@ -614,3 +614,102 @@ def test_chest_damage_source_condition_stays_neutral(tmp_path: Path) -> None:
     result = expect("minecraft:chests/t", load([pack]))
     assert result.per_item["minecraft:loot"] == pytest.approx(1.0)
     assert not result.unsupported
+
+
+def test_stacked_layers_are_mutually_exclusive(tmp_path: Path) -> None:
+    """雪层按 1 层算，不能把 1～3 层的产出加在一起；`inverted` 的条件可以是字符串。"""
+
+    def layer(name: str, count: int) -> dict:
+        return item(
+            name,
+            condition={
+                "type": "minecraft:match_block",
+                "blocks": "minecraft:snow",
+                "state": {"layers": str(count)},
+            },
+            modifier={"type": "minecraft:set_count", "count": count},
+        )
+
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "blocks/snow": {
+                "type": "minecraft:block",
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            {
+                                "type": "minecraft:alternatives",
+                                "children": [
+                                    {
+                                        "type": "minecraft:alternatives",
+                                        "condition": {
+                                            "type": "minecraft:inverted",
+                                            "term": "minecraft:tool/can_silk_touch",
+                                        },
+                                        "children": [layer("minecraft:snowball", n) for n in (1, 2, 3)],
+                                    },
+                                    {
+                                        "type": "minecraft:alternatives",
+                                        "children": [layer("minecraft:snow", n) for n in (1, 2, 3)],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+    )
+    tables = load([pack])
+    assert expect("minecraft:blocks/snow", tables).per_item == {"minecraft:snow": 1.0}
+    bare = expect("minecraft:blocks/snow", tables, tool_probability=0.0)
+    assert bare.per_item == {"minecraft:snowball": 1.0}
+    assert not bare.unsupported
+
+
+def test_mature_wheat_drops_extra_seeds_without_fortune(tmp_path: Path) -> None:
+    """成熟小麦：小麦 1 个；种子 1 + 3 次 4/7 的抽取 = 2.71，没有时运也一样。"""
+    mature = {
+        "type": "minecraft:match_block",
+        "blocks": "minecraft:wheat",
+        "state": {"age": "7"},
+    }
+    bonus = {
+        "type": "minecraft:apply_bonus",
+        "enchantment": "minecraft:fortune",
+        "formula": "minecraft:binomial_with_bonus_count",
+        "parameters": {"extra": 3, "probability": 4 / 7},
+    }
+    pack = write_pack(
+        tmp_path / "pack",
+        {
+            "blocks/wheat": {
+                "type": "minecraft:block",
+                "pools": [
+                    {
+                        "rolls": 1,
+                        "entries": [
+                            {
+                                "type": "minecraft:alternatives",
+                                "children": [
+                                    item("minecraft:wheat", condition=mature),
+                                    item("minecraft:wheat_seeds"),
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "rolls": 1,
+                        "condition": mature,
+                        "entries": [item("minecraft:wheat_seeds", modifier=[bonus])],
+                    },
+                ],
+            }
+        },
+    )
+    result = expect("minecraft:blocks/wheat", load([pack]))
+    assert result.per_item["minecraft:wheat"] == pytest.approx(1.0)
+    assert result.per_item["minecraft:wheat_seeds"] == pytest.approx(1 + 12 / 7)
+    assert result.variance["minecraft:wheat_seeds"] == pytest.approx(3 * 4 / 7 * 3 / 7)

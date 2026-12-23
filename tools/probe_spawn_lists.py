@@ -23,22 +23,19 @@ for row in rows:
     payload = row.get("payload") or {}
     kind = payload.get("worldgen_kind")
     kinds[kind] += 1
-    source = payload.get("source") or ""
-    if not source.startswith("biome/"):
+    if kind != "biome":
         continue
-    biome = "minecraft:" + source.split("/", 1)[1]
-    for item in payload.get("entities") or []:
-        name = item if isinstance(item, str) else (item.get("id") or item.get("type"))
+    biome = "minecraft:" + str(payload.get("id") or "").rsplit("/", 1)[-1]
+    for item in payload.get("spawns") or []:
+        name = item.get("entity") or item.get("type") or item.get("id")
         if not name:
             continue
         entity_biome[name].add(biome)
         biome_entity[biome].add(name)
-    slot = payload.get("slot")
-    if slot:
-        slots[slot] += 1
+        slots[item.get("category")] += 1
 
 print("worldgen_kind 分布：", dict(kinds))
-print("slot 分布：", dict(slots))
+print("类别分布：", dict(slots))
 print(f"\n能识别出实体×群系的实体数 {len(entity_biome)}，群系数 {len(biome_entity)}")
 print("\n样例（每个实体前 4 个群系）：")
 for name in sorted(entity_biome)[:12]:
@@ -48,6 +45,6 @@ if not entity_biome:
     print("\n没解析出实体字段，dump 一条 biome 载荷看看：")
     for row in rows:
         payload = row.get("payload") or {}
-        if str(payload.get("source", "")).startswith("biome/"):
+        if payload.get("worldgen_kind") == "biome":
             print(json.dumps(payload, ensure_ascii=False)[:800])
             break

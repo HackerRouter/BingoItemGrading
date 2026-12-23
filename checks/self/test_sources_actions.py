@@ -17,8 +17,9 @@ import pytest
 from bingo_grading.case.context import CaseContext
 from bingo_grading.plan import solve
 from bingo_grading.sources import actions
+from bingo_grading.sources import index as source_index
 
-from .._support import requires
+from .._support import require_sample, requires
 
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "data" / "stats" / "26.3"
@@ -205,7 +206,7 @@ def test_hostile_mob_falls_back_to_spawner(ctx: CaseContext) -> None:
     ]
     assert spawners, "烈焰人的刷怪笼来源没接上"
     assert any(
-        r.item == "capability:minecraft:nether_complexes"
+        r.item == "capability:minecraft:nether_complexes:fortress"
         for r in spawners[0].requires
     ), "刷怪笼来源没挂下界要塞行程"
     assert math.isinf(spawners[0].capacity), "mob_spawner 应无限刷，不按 per_start 限量"
@@ -227,6 +228,11 @@ def test_dungeon_depth_split_is_imported(ctx: CaseContext) -> None:
 
 def test_smelt_mob_drops_require_flint_and_steel(ctx: CaseContext) -> None:
     """`:smelt` 生物掉落：击杀直接掉熟食，前置用打火石点燃。"""
+    _, records = source_index.read(actions.default_index(ctx.pack_version()))
+    require_sample(
+        any(r.item == "minecraft:cooked_chicken" and r.source_type == "mob_drop" for r in records),
+        "来源索引里没有「杀鸡掉熟鸡肉」（上游图早于 `:smelt` 规则，重跑 RecipeAnalysis）",
+    )
     built = actions.build(ctx, "minecraft:cooked_chicken")
     action = next(
         a for a in built.actionset().actions
@@ -346,7 +352,13 @@ def test_structure_template_spawn_holders_map_to_sets(ctx: CaseContext) -> None:
 def test_template_item_binding_matches_prefixed_template() -> None:
     from bingo_grading.sources.template_items import load
 
-    sites = load("26.3").sites("minecraft:trapped_chest", "minecraft:ender_pearl")
+    table = load("26.3")
+    rooms = table._structures.get("minecraft:mansion") or {}
+    require_sample(
+        any(name.rsplit("/", 1)[-1] == "1x2_s2" for name in rooms),
+        "采样到的林地府邸里没有 1x2_s2 房间（藏末影珍珠的那间）",
+    )
+    sites = table.sites("minecraft:trapped_chest", "minecraft:ender_pearl")
     assert sites and sites[0].structure == "minecraft:mansion"
 
 
@@ -569,6 +581,13 @@ def test_ruined_portal_fake_spawner_is_filtered_out(ctx: CaseContext) -> None:
     aset = built.actionset()
     ids = {a.action_id for a in aset.actions}
     assert "spawner:spider_eye:spider:ruined_portals" not in ids
+    require_sample(
+        any(
+            structure == "minecraft:woodland_mansions" and kind == "mob_spawner"
+            for structure, _amount, _variant, kind in ctx.structure_mob_sources("minecraft:spider")
+        ),
+        "采样到的林地府邸里没有蜘蛛刷怪笼（府邸很稀有，常常只扫到一两座）",
+    )
     assert "spawner:spider_eye:spider:woodland_mansions" in ids
     spawner = aset.get("spawner:spider_eye:spider:woodland_mansions")
     assert math.isinf(spawner.capacity), "mob_spawner 找到一处后应无限刷"
@@ -623,7 +642,8 @@ def test_froglight_requires_frog_and_nether_access(ctx: CaseContext) -> None:
     assert action is not None, "蛙明灯特殊掉落路线缺失"
     required = {r.item for r in action.requires}
     assert "minecraft:tadpole_bucket" in required
-    assert "capability:minecraft:nether_complexes" in required
+    # 岩浆怪笼不是每处都有，能力名会带上变体与机率。
+    assert any(name.startswith("capability:minecraft:nether_complexes") for name in required)
     assert any(name == "frog:grow" for name, _cost in action.overhead)
     assert not any(
         a.action_id.startswith(("haunt:ochre_froglight", "spawner:ochre_froglight"))

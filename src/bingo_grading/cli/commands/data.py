@@ -10,7 +10,7 @@ from pathlib import Path
 from collections import Counter
 from pathlib import Path
 from ... import enchantments as enchantments_module
-from ... import paths
+from ... import paths, structure_placement
 from ... import tags as tag_module
 from ... import upstream as upstream_module
 from ...loot.tables import load as load_loot_tables
@@ -70,8 +70,6 @@ def cmd_stats_import(args: argparse.Namespace) -> int:
         store.add(stat)
 
     # 交易：职业/等级 → 报价组。`set` 层必须靠标签展开。
-    trade_rows: list = []
-    trade_report: dict = {"skipped": "无 trading facts"}
     trade_path = ra.path / "facts" / "trade.jsonl"
     if trade_path.exists():
         tag_resolved = paths.tag_facts(pack)
@@ -82,8 +80,10 @@ def cmd_stats_import(args: argparse.Namespace) -> int:
             provenance=f"trade:{ra.layer}",
             enchants=enchantments_module.load(pack),
         )
-        for stat in trade_rows:
-            store.add(stat)
+    else:
+        trade_rows, trade_report = _legacy_trades(pack, provenance=f"graph:{ra.layer}")
+    for stat in trade_rows:
+        store.add(stat)
 
     # 刷怪表：静态刷怪规则（C17 撤回后用这份事实代替实测密度）。
     # 与其它导出物一起放在 `export/` 下。
@@ -155,7 +155,8 @@ def cmd_stats_import(args: argparse.Namespace) -> int:
         )
 
     print_json(report)
-    return 0
+    # 没有集合映射时，按集合查的路程全部落空：不能当成导入成功。
+    return 1 if "error" in registry_report else 0
 
 
 
@@ -167,6 +168,17 @@ def _content_tables(store: WorldStatStore) -> dict[str, tuple[str, ...]]:
         if tables:
             out[row.subject] = tables
     return {key: tuple(value) for key, value in out.items()}
+
+
+def _legacy_trades(pack: str, *, provenance: str) -> tuple[list, dict]:
+    """没有 `trade.jsonl` 的旧版：从可达性图的规则里取交易。"""
+    from ...sources import graph as graph_module
+
+    try:
+        graph = graph_module.load(paths.recipe_analysis(pack).path / "graph.json")
+    except (OSError, graph_module.GraphError) as exc:
+        return [], {"skipped": f"无 trading facts，也读不到图：{exc}"}
+    return trade_import.build_from_rules(graph.rules, pack_version=pack, provenance=provenance)
 
 
 def _graph_template_paths(pack: str) -> tuple[str, ...]:
@@ -212,6 +224,7 @@ def _derive_structure_registry(
             content_tables=_content_tables(store),
             exclude_variants=tuple(v for variants in feature_members.values() for v in variants),
             graph_template_paths=_graph_template_paths(pack),
+            pack_sets=tuple(structure_placement.structure_sets(pack)),
         )
     except registry_module.RegistryError as exc:
         return {"error": str(exc)}
@@ -352,7 +365,7 @@ def _source_gap_report(index_path: Path, store: WorldStatStore, pack: str, dimen
     - `unmapped`：来源没有统计键（结构集合映射不到），按来源数计。
     - `no_stat_type`：该类来源第一版没有对应统计类型，不计入覆盖率。
     """
-    from .sources import index as source_index_module
+    from ...sources import index as source_index_module
 
     _, records = source_index_module.read(index_path)
 

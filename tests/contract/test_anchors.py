@@ -157,3 +157,12 @@ def test_anchor_drift_reports_route_and_cost_changes() -> None:
         for entry in anchors.anchor_drift(loaded[:1], rows)
     }
     assert drift["minecraft:a"]["reason"] == "whole_cost_tu"
+
+
+def test_anchor_list_knows_its_pack(tmp_path: Path) -> None:
+    """锚点只对登记它的版本有效；没写版本的旧清单照旧使用。"""
+    path = tmp_path / "anchors.json"
+    path.write_text('{"schema": 1, "scenario": {"pack_version": "26.3"}, "anchors": []}', encoding="utf-8")
+    assert anchors.scenario_pack(path) == "26.3"
+    path.write_text('{"schema": 1, "anchors": []}', encoding="utf-8")
+    assert anchors.scenario_pack(path) is None

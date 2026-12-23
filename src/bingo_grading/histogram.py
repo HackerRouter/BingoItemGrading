@@ -521,7 +521,7 @@ def render_html(bins: list[Bin] | list[CostBin], marks: list[Mark], meta: Meta) 
         f'<span class="swatch" style="background:{DIM_COLOR[key]}"></span>'
         f'<span class="legend-label">{_esc(DIM_LABEL[key])}'
         f'<b>{per_dim[key]}</b>'
-        f'<i>{per_dim[key] / scored:.1%}</i></span>'
+        f'<i>{per_dim[key] / max(scored, 1):.1%}</i></span>'
         for key in DIMENSIONS
     )
     lines = "".join(
@@ -531,7 +531,7 @@ def render_html(bins: list[Bin] | list[CostBin], marks: list[Mark], meta: Meta) 
     )
     gate_table = (
         f"<table><thead><tr><th>门槛</th><th>整次成本</th><th>约合时长</th>"
-        f"<th>落在横轴</th></tr></thead><tbody>{lines}</tbody></table>"
+        f"<th>诊断分数</th></tr></thead><tbody>{lines}</tbody></table>"
         if lines
         else '<p class="muted">没有算出下界/末地的入口代价。</p>'
     )

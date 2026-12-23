@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import math
 from typing import Mapping
-from bingo_grading import copper_facts, gamedata, mining_facts
+from bingo_grading import gamedata, mining_facts
 from bingo_grading.case.context import CaseContext
 from bingo_grading.case.sources import loot_site, mine_cave, mine_geode, mine_surface, mine_vein, resin_farm, seconds, structure_block
 from bingo_grading.plan import Action, Requirement
 from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import index as source_index
 
-from .capabilities import _ensure_access, _ensure_capability, _ensure_enchant, _ensure_tool
+from .capabilities import _ensure_access, _ensure_capability, _ensure_enchant, _ensure_tool, block_access
 from .common import DIMENSION_ACCESS, GEODE_SOURCES, RESIN_SOURCES, _short, _structure_maps
 from .crops import plant_crop
 from .graph import GraphActions
+from .transmute import _oxidation_source
 
 
 
@@ -36,7 +37,7 @@ def _sweep_tables(
 
     只针对**已经沿配方链走到的物品**，不额外引入新目标，避免把图撞大。
     """
-    mapping = _structure_maps()
+    mapping = _structure_maps(ctx.pack_version())
     for row in ctx.store.of_type("loot_expectation"):
         subject = row.subject
         if f"loot:{_short(subject)}" in result._ids:
@@ -51,21 +52,17 @@ def _sweep_tables(
         # 这个结构已经有「跑一趟」动作把全部表合并了，不再补逐表路线。
         if structure in result.batched_structures:
             continue
-        chests = ctx.loot_tables_per_site(
+        chests = ctx.table_count(
             structure, subject, dimension=ctx.structure_dimension(structure)
         )
-        if chests is None:
-            chests = ctx.containers_per_site(
-                structure, dimension=ctx.structure_dimension(structure)
-            )
         if chests is None:
             continue
         cap = _ensure_capability(
             ctx, result, once_caps, structure, route=""
         )
-        requires: tuple[Requirement, ...] = ()
-        if cap:
-            requires = (Requirement(cap, 1.0, MODE_PER_USE),)
+        if cap is None:
+            continue
+        requires = (Requirement(cap, 1.0, MODE_PER_USE),)
         containers = ctx.containers_per_site(
             structure, dimension=ctx.structure_dimension(structure)
         )
@@ -191,6 +188,9 @@ def _block(
             class_name = item.split(":", 1)[-1]
             if class_name in mining_facts.TOOL_CLASSES:
                 item = mining_facts.tool_item(class_name)
+            # 记录里写的是「任一合格工具」的头一个，常常是铜镐；它与石镐同级，
+            # 但要先有铜，挂上去就成环（与 `harvest_tool()` 同一理由换成石制）。
+            item = item.replace(":copper_", ":stone_")
             if not item or item in seen_tools:
                 continue
             if result.visit is not None:
@@ -206,7 +206,7 @@ def _block(
     # 按默认维度查会把整条挖矿路线判掉。
     cross_requires: tuple[Requirement, ...] = ()
     if block_dimension != "minecraft:overworld":
-        access = DIMENSION_ACCESS.get(block_dimension)
+        access = block_access(block_dimension, block)
         if access is not None:
             access = _ensure_access(ctx, result, once_caps, block_dimension, access)
             if access:
@@ -302,7 +302,7 @@ def _block(
     # 那几个方块，污染项（每处 17 个煤矿石）算下来反而比挖矿贵，引擎不会选。
     made += _structure_placed(record, ctx, result, once_caps)
     # 铜质方块的自然氧化：不是挖出来也不是合成，是「等它锈」。
-    made += _oxidation_source(record, result, pack)
+    made += _oxidation_source(record.item, result, pack)
     # 铁砧的损坏链：anvil → chipped_anvil → damaged_anvil，用着用着就掉一级。
     made += _anvil_wear_source(record, result)
     # 眼眸花的昼夜开合：睁开的形态是闭合的那一种等到天黑。
@@ -391,41 +391,6 @@ def _anvil_wear_source(
 
 
 
-def _oxidation_source(
-    record: source_index.SourceRecord,
-    result: GraphActions,
-    pack: str,
-) -> int:
-    """铜质方块的自然氧化：从同族更不锈的那一级等过来。
-
-    上游把这些变种登记成 `block_drop`（挖了掉自己），但它们只由氧化生成、
-    没有密度也不在结构里，四条挖掘模型全返回 0。真实来源是「放一块更不锈的、
-    等随机刻把它氧化」，时间由 `gamedata.copper_oxidize_seconds` 给出。
-
-    氧化链本身是**数据推出**的（`copper_facts` 从 `block_transform` 的除锈对
-    反向取），所以铜格栅/铜链/避雷针/铜傀儡雕像这些族自动全覆盖。
-    """
-    entry = copper_facts.load(pack).get(record.item)
-    if entry is None:
-        return 0
-    seconds = gamedata.copper_oxidize_seconds(entry.stage)
-    result.emit(
-        Action(
-            action_id=f"oxidize:{_short(record.item)}",
-            item=record.item,
-            cost=seconds,
-            yields={record.item: 1.0},
-            requires=(Requirement(entry.previous, 1.0, MODE_PER_USE),),
-            label=(
-                f"等 {_short(entry.previous)} 自然氧化成 {_short(record.item)}"
-                f"（第 {entry.stage} 级，孤立放置约 {seconds / 60:.0f} 分钟）"
-            ),
-            source=f"copper_oxidation:{record.item}",
-        )
-    )
-    return 1
-
-
 def _structure_placed(
     record: source_index.SourceRecord,
     ctx: CaseContext,
@@ -442,11 +407,11 @@ def _structure_placed(
         # 0.05 TU，半个多世纪前的「跑过去」变成了 0.35 秒）。超过一处的
         # 需求量由 `travel_per_trip` 按趟补收。
         cap = _ensure_capability(ctx, result, once_caps, structure, route="")
+        if cap is None:
+            continue
         travel = result.bundle.provenance.get(f"travel:{structure}")
         travel_cost = travel.value if travel is not None else 0.0
-        reqs: list[Requirement] = []
-        if cap is not None:
-            reqs.append(Requirement(cap, 1.0, MODE_ONCE))
+        reqs = [Requirement(cap, 1.0, MODE_ONCE)]
         # 跨维度开门也是 `once`：门开一次就一直在，不随趟数重付。
         access = DIMENSION_ACCESS.get(ctx.structure_dimension(structure))
         if access is not None:

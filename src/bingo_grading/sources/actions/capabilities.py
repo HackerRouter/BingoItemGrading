@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from bingo_grading import mining_facts
+from collections.abc import Mapping
+
+from bingo_grading import gamedata, mining_facts
 from bingo_grading.case.context import CaseContext, Sourced
 from bingo_grading.case.sources import descend_cost
 from bingo_grading.mining import surface_y_for
@@ -35,6 +37,27 @@ def access_capability(dimension: str, structure: str) -> str | None:
 
 
 
+def block_access(dimension: str, block: str) -> str | None:
+    """在某维度挖这个方块要先开哪一层门。
+
+    末地主岛只有末地石、黑曜石这几种方块；紫颂植物、紫珀块、末地烛都在外岛，
+    与末地城同一口径，要先到 `capability:outer_end`。
+    """
+    access = DIMENSION_ACCESS.get(dimension)
+    if dimension == "minecraft:the_end" and block not in gamedata.END_MAIN_ISLAND_BLOCKS:
+        return _constructs.OUTER_END
+    return access
+
+
+def biome_access(dimension: str, biome: str) -> str | None:
+    """到某群系要先开哪一层门：末地除主岛群系 `the_end` 外都在外岛。"""
+    access = DIMENSION_ACCESS.get(dimension)
+    if dimension == "minecraft:the_end" and biome != "minecraft:the_end":
+        return _constructs.OUTER_END
+    return access
+
+
+
 def _ensure_travel(
     record: source_index.SourceRecord,
     ctx: CaseContext,
@@ -60,23 +83,42 @@ def _ensure_capability(
     structure: str,
     *,
     route: str,
+    variants: Mapping[str, float] | None = None,
 ) -> str | None:
     """造一个「到达某处」的 `once` 前置（已造过就复用）。
+
+    `variants` 是 `{变体: 一处里有要找的东西的机率}`。不是处处都有时，造的是「到达有它的
+    那一处」（`…:fortress`、`…:bastion_remnant@27%`），比到达集合里随便一处更远。
+
+    查不到怎么去时返回 `None` 并登记缺口，调用方必须**放弃这条路线**：照常生成
+    等于免费到达，连「开门」都省了。
 
     结构在哪个维度就按哪个维度查间距；跨维度的行程还要先开门——
     那笔钱以 `Requirement` 挂在行程动作上，与其它 `once` 前置同样去重。
     """
-    cap = f"capability:{structure}"
-    if structure in once_caps:
+    # 只有部分变体才有要找的东西：名字带上变体，路费单算。
+    partial = bool(variants) and ctx.variant_share(structure, variants) < 1.0
+    place = structure
+    if partial:
+        place += ":" + "+".join(
+            _short(name) + (f"@{chance:.0%}" if chance < 1.0 else "")
+            for name, chance in sorted(variants.items())
+        )
+    cap = f"capability:{place}"
+    if place in once_caps:
         return cap
     dimension = ctx.structure_dimension(structure)
-    found = ctx.nearest_distance(structure, dimension=dimension)
+    found = (
+        ctx.nearest_distance(structure, dimension=dimension, variants=variants)
+        if partial
+        else ctx.nearest_distance(structure, dimension=dimension)
+    )
     access_cost: Sourced | None = None
     if found is not None:
         # 「在地下」有两个来源：来源记录自带的 route，和知识表里的
         # `underground_sets`。「跑一趟」动作没有单条记录可读（route 传空），
         # 只看 route 会把试炼大厅当成地表结构——连 2 倍系数都不加。
-        deep = route == "underground" or structure in _structure_maps().underground_sets
+        deep = route == "underground" or structure in _structure_maps(ctx.pack_version()).underground_sets
         underground = deep or dimension != "minecraft:overworld"
         # 水下结构（海底神殿、海底废墟、沉船、海底废弃传送门）的移动按水下系数。
         # 判定自动：`blocks_per_start` 的水占比超过阈值就是水下，不逐条登记。
@@ -89,7 +131,7 @@ def _ensure_capability(
             found.value, underground=underground and not underwater, underwater=underwater
         )
         label = (
-            f"走到最近一处 {_short(structure)}（{dimension.split(':')[-1]}，"
+            f"走到最近一处 {_short(place)}（{dimension.split(':')[-1]}，"
             f"{found.value:.0f} 格"
             f"{'，水下' if underwater else ('，地下' if underground else '')}）"
         )
@@ -98,7 +140,7 @@ def _ensure_capability(
         # 没登记时不假装零成本，而是把「未含竖井」写进假设——偏乐观的路线
         # 必须自己露出来，否则钻石会算成「4 秒一颗」。
         if deep:
-            top = _structure_maps().depth_of(structure)
+            top = _structure_maps(ctx.pack_version()).depth_of(structure)
             if top is None:
                 result.bundle.note(
                     f"{_short(structure)} 在地下但没登记顶层 y：行程只算了跑图，未含竖井"
@@ -136,10 +178,10 @@ def _ensure_capability(
         # 开门建模缺失时仍然挂上前置：路线应该因不可达被标出，
         # 而不是因为前置被默默省略而变便宜。
         requires = (Requirement(resolved or access, 1.0, MODE_ONCE),)
-    result.bundle.record(f"travel:{structure}", travel)
+    result.bundle.record(f"travel:{place}", travel)
     result.emit(
         Action(
-            action_id=f"travel:{structure}",
+            action_id=f"travel:{place}",
             item=cap,
             cost=travel.value,
             yields={cap: 1.0},
@@ -148,7 +190,7 @@ def _ensure_capability(
             source=travel.source,
         )
     )
-    once_caps.add(structure)
+    once_caps.add(place)
     return cap
 
 
@@ -172,7 +214,7 @@ def _ensure_biome_travel(
         return None
     travel, dimension = found
     requires: tuple[Requirement, ...] = ()
-    access = DIMENSION_ACCESS.get(dimension)
+    access = biome_access(dimension, biome)
     if access is not None:
         # 与 `_ensure_capability` 同一口径：开门建模缺失时仍然挂上前置，
         # 路线应该因不可达被标出，而不是变便宜。
@@ -202,8 +244,8 @@ def _search_cost(ctx: CaseContext, structure: str) -> Sourced | None:
     体积登记在 `knowledge/structure_sets.toml` 的 `[feature_volumes]`。
     地下高度带取 y≥0：地牢不会生成在深板岩层。
     """
-    variants = _structure_maps().members_of(structure)
-    volume = _structure_maps().volume_of(structure)
+    variants = _structure_maps(ctx.pack_version()).members_of(structure)
+    volume = _structure_maps(ctx.pack_version()).volume_of(structure)
     if volume is None:
         for variant in variants:
             content = ctx.structure_content(variant, source="measured")

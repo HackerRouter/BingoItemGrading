@@ -26,6 +26,7 @@ from .common import (
 )
 from .graph import GraphActions
 
+BRUSH = "minecraft:brush"
 
 
 
@@ -62,14 +63,9 @@ def _loot(
         return None
     # 每处**这张表**的箱数（堡垒遗迹 7.2 个容器里只有 0.1 个是宝藏箱）。
     # 拿容器总数乘一张表的每箱期望，会把「跑一趟能拿到多少」放大几十倍。
-    chests = ctx.loot_tables_per_site(
+    chests = ctx.table_count(
         structure, record.subject, dimension=ctx.structure_dimension(structure)
     )
-    if chests is None:
-        # 模板行的 `loot_tables` 可能为空，退回容器总数（偏乐观，已在标签里标注）。
-        chests = ctx.containers_per_site(
-            structure, dimension=ctx.structure_dimension(structure)
-        )
     if chests is None:
         chests = ctx.code_placed_tables_per_site(structure, record.subject, pack=pack)
     if chests is None:
@@ -151,13 +147,13 @@ def _binding_items(
         # 模板绑定给的是**结构变体**（`minecraft:ancient_city`），而密度行按
         # **结构集**记（`minecraft:ancient_cities`）。不反查就会查不到间距，
         # `_ensure_capability` 返回 `None`，行程静默归零。
-        site_set = _structure_maps().set_of(site.structure) or site.structure
+        site_set = _structure_maps(ctx.pack_version()).set_of(site.structure) or site.structure
         cap = _ensure_capability(ctx, result, once_caps, site_set, route="")
+        if cap is None:
+            continue
         travel = result.bundle.provenance.get(f"travel:{site_set}")
         travel_cost = travel.value if travel is not None else 0.0
-        requires: tuple[Requirement, ...] = ()
-        if cap:
-            requires = (Requirement(cap, 1.0, MODE_ONCE),)
+        requires = (Requirement(cap, 1.0, MODE_ONCE),)
         action = structure_block(
             result.bundle,
             ctx,
@@ -252,6 +248,9 @@ def _node_source(
             travel, density = found
             overhead.append((f"reach:mob:{_short(node.mob_search)}", travel.value))
             travel_note = f"；{travel.detail}（{density.detail}）"
+    if node.wait_once > 0:
+        overhead.append((f"wait:{node.action_prefix}:{_short(record.subject)}", seconds(node.wait_once)))
+        travel_note += f"；一起等 {node.wait_once / 60:.0f} 分钟，只等一次"
     # 「钓上来的垃圾里有钓鱼竿」这类：表本身能产出 node 的前置物品，
     # 于是动作既要求又生产同一个物品，`Action` 会判为自相矛盾。
     # 语义上这是真实的循环（手里有钓鱼竿才钓得到第二把），但前置本来就
@@ -301,17 +300,36 @@ def _suspicious(
         result.uncovered[f"该表不含目标物品:{record.subject}"] += 1
         return None
     cap = _ensure_travel(record, ctx, result, once_caps, structure)
-    cost = seconds(gamedata.SUSPICIOUS_SECONDS) / per_item
+    if cap is None:
+        return None
+    # 陶罐与可疑方块归在同一类来源，但陶罐是打碎的，不用刷子。
+    is_pot = record.subject.partition(":")[2].startswith("pots/")
+    cost = seconds(gamedata.POT_SECONDS if is_pot else gamedata.SUSPICIOUS_SECONDS) / per_item
     requires: tuple[Requirement, ...] = ()
-    if cap:
-        requires = (Requirement(cap, 1.0, MODE_ONCE),)
+    if not is_pot:
+        if result.visit is not None:
+            result.visit(BRUSH, 0)
+        requires = (Requirement(BRUSH, 1.0, MODE_ONCE),)
+    requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
+    # 一处的可疑方块有限（沙漠水井只有 2 块），平均要刷的块数超过一处时得再跑几处。
+    # 第一趟由 `once` 前置付，与 `structure_block` 同一口径。
+    trips_note = ""
+    spots = ctx.loot_tables_per_site(
+        structure, record.subject, dimension=ctx.structure_dimension(structure)
+    )
+    travel = result.bundle.provenance.get(f"travel:{structure}")
+    if spots is not None and travel is not None:
+        trips = 1.0 / (per_item * spots.value)
+        if trips > 1.0:
+            cost += (trips - 1.0) * travel.value
+            trips_note = f"；每处 {spots.value:.1f} 个，平均跑 {trips:.1f} 处"
     return Action(
         action_id=f"brush:{_short(record.item)}:{_short(record.subject)}",
         item=record.item,
         cost=cost,
         yields={record.item: 1.0},
         requires=requires,
-        label=f"在 {_short(structure)} 刷可疑方块（每 {per_item:.2f} 个出一条）",
+        label=f"在 {_short(structure)} {'打碎陶罐' if is_pot else '刷可疑方块'}（每个出 {per_item:.2f} 条{trips_note}）",
         source=f"loot_expectation:{record.subject}",
         # 同 `_node_source`：`cost` 已是「凑 1 条」的全价，cv 要的是成本口径。
         yield_cv=ctx.loot_cv(

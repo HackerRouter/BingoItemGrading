@@ -501,6 +501,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 branches=max(0, int(getattr(args, "graph_branches", 3))),
                 max_nodes=max(0, int(getattr(args, "graph_max_nodes", 500))),
                 ratio_limit=float(getattr(args, "graph_branch_ratio", 1.5) or 0.0),
+                depth=max(1, int(getattr(args, "graph_depth", 16))),
                 skipped_paths=skipped_paths,
             )
             payload["graph"] = {
