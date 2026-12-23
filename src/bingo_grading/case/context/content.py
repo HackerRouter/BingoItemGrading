@@ -118,7 +118,7 @@ class ContentMixin:
         两种来源分开算，成本模型不同：
 
         - `spawners_per_start`：刷怪笼（键形如 `mob_spawner|blaze`）。
-          `mob_spawner` **无限刷**，单价按 25s/只摊；`trial_spawner` 每轮只刷
+          `mob_spawner` **无限刷**，单价按 `SPAWNER_SECONDS_PER_MOB` 摊；`trial_spawner` 每轮只刷
           `total_mobs` 只（默认 6），随后冷却 30 分钟，是**有限**批次。
           结构 BB 重叠会让别的结构的刷怪笼被算进来（ruined_portal 等），
           这里按 `structure_spawners` 白名单只保留原版真实会有的键；

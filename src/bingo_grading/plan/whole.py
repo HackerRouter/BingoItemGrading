@@ -12,6 +12,9 @@
           + Σ once 前置的整次成本                   # 只付一次
           + Σ per_use 前置的整次成本(qty × calls)   # 跟着调用次数走
 
+取整多出来的产出不浪费：同一条路线里先做完的动作留下的余量，后面选中**同一动作**的
+节点可以直接用（见 `dedupe_once_costs`）。一只铁傀儡给 4 锭，桶用 3、打火石用 1，只杀一只。
+
 `WholeChoice.children` 在 `want_children=True` 时给出完整决策树，路线图用它按整次口径
 直接画；全库评分共用搜索结果，去重后只返回根节点。
 """
@@ -60,6 +63,10 @@ class WholeChoice:
     blocked: str = ""
     # 这条前置在本链路的上游已经付过（同一个 `once` 只收一次），成本记 0。
     already_paid: bool = False
+    # 整次取整多产出的件数（`calls × 每次产出 − need`），可分割动作恒为 0。
+    surplus: float = 0.0
+    # 这一份由同一动作先前的余量供给，不必再做一次（此时 `already_paid` 也为真）。
+    from_surplus: bool = False
     # 调用方自带的标注，**不参与定价**：`grade.best_bundle()` 用它记
     # `(action_id, 调用次数, 覆盖的目标)`，把「一次买齐」的树投影回 `BundleStep`。
     # `dedupe_once_costs` 走 `dataclasses.replace`，会原样保留。
@@ -102,8 +109,10 @@ class _Source:
         calls = need / self.effective
         if not math.isfinite(calls):
             return None
+        surplus = 0.0
         if self.discrete:
             calls = float(max(1, math.ceil(calls - _EPS)))
+            surplus = max(0.0, calls * self.effective - need)
         own = self.overhead + self.action.cost * calls
         if own > cap or not math.isfinite(own):
             return None
@@ -116,6 +125,7 @@ class _Source:
                 else ((req.item, req.qty), True)
                 for req in self.requires
             ),
+            surplus,
         )
 
 
@@ -128,6 +138,7 @@ class _Offer:
     own: float
     variance: float
     inputs: tuple[tuple[_State, bool], ...]
+    surplus: float = 0.0
 
     def tree(
         self, state: _State, child_of: Callable[[_State], WholeChoice]
@@ -144,7 +155,7 @@ class _Offer:
             action_id=self.source.segment.action_id, label=self.source.segment.label,
             source=self.source.action.source if self.source.action else "",
             calls=self.calls, own_cost=self.own, own_variance=self.variance,
-            children=children, tree=True,
+            children=children, tree=True, surplus=self.surplus,
         )
 
 
@@ -735,7 +746,7 @@ class _Search:
                 label=offer.source.segment.label,
                 source=offer.source.action.source if offer.source.action else "",
                 calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
-                children=children_tuple, tree=True,
+                children=children_tuple, tree=True, surplus=offer.surplus,
             )
             if ban:
                 self.scoped_trees[(st, ban)] = node
@@ -792,7 +803,7 @@ class _Search:
                     label=offer.source.segment.label,
                     source=offer.source.action.source if offer.source.action else "",
                     calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
-                    children=children, tree=True,
+                    children=children, tree=True, surplus=offer.surplus,
                 )
                 if not any(_contains(child, state) for child in tree.children):
                     choices.append(tree)
@@ -883,10 +894,31 @@ class _Search:
         return best
 
 
+def _take_surplus(node: WholeChoice, stock: dict[str, float]) -> bool:
+    """`node` 的需求能否整份由同一动作先前的余量供给；能就扣掉。
+
+    只认**同一动作**：来源黑名单（`forbid` / `forbid_needs`）在选来源时已经判过，
+    换成别的动作的余量可能绕过它。余量不够整份时照常付费，不做部分抵扣——
+    那会改变调用次数，进而改变整棵子树。
+    """
+    left = stock.get(node.action_id, 0.0)
+    if not node.action_id or left <= 0 or left < node.need - _EPS:
+        return False
+    stock[node.action_id] = max(0.0, left - node.need)
+    return True
+
+
+def _put_surplus(node: WholeChoice, stock: dict[str, float]) -> None:
+    """动作**做完之后**才放出余量，自己的前置不能预支自己的产出。"""
+    if node.surplus > _EPS and node.action_id:
+        stock[node.action_id] = stock.get(node.action_id, 0.0) + node.surplus
+
+
 def _paid_cost(node: WholeChoice, paid: set[str]) -> float:
     """只给完整候选树比价。沿用 dedupe_once_costs 的前序扣费及求和顺序，
     只有胜出的路线才需要构造带 already_paid 和方差的展示树。
     """
+    stock: dict[str, float] = {}
     stack: list[tuple[WholeChoice, bool]] = [(node, False)]
     values: list[float] = []
     while stack:
@@ -896,14 +928,19 @@ def _paid_cost(node: WholeChoice, paid: set[str]) -> float:
             total = cur.own_cost + sum(values[-count:])
             del values[-count:]
             values.append(total)
+            _put_surplus(cur, stock)
             continue
         if cur.once:
             if cur.item in paid:
                 values.append(0.0)
                 continue
             paid.add(cur.item)
+        if _take_surplus(cur, stock):
+            values.append(0.0)
+            continue
         if not cur.children:
             values.append(cur.own_cost)
+            _put_surplus(cur, stock)
             continue
         stack.append((cur, True))
         for child in reversed(cur.children):
@@ -958,7 +995,7 @@ def _solve_choice(
 
 
 def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
-    """整棵树里同名的一次性前置只收一次。
+    """整棵树里同名的一次性前置只收一次，批量动作的余量跨分支共用。
 
     均摊口径把整条路线的固定成本收进 `once_pool` 再按名字去重；整次口径的递归
     天然做不到——`capability:nether_access` 既是 `portal:full_frame` 的前置、
@@ -970,11 +1007,16 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
 
     这里保留整次口径的首次付费规则。同名 once 需求量不同时，后出现的
     需求不会追补差额。共享收益的局部比较由 _Search.choose 负责。
+
+    余量用同一套归属规则：第一次出现的节点付整趟，后面选中同一动作、且余量够
+    整份需求的节点记 0。前序遍历本身就是一份可执行的先后顺序，余量在动作做完
+    之后才放出，所以不会出现「用自己的产出当自己的前置」。
     """
     if not root.tree or root.cost is None:
         return root
 
     paid: set[str] = set()
+    stock: dict[str, float] = {}
     stack: list[tuple[WholeChoice, bool]] = [(root, False)]
     built: list[WholeChoice] = []
     while stack:
@@ -989,8 +1031,12 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
                 cost = node.own_cost + sum(child.cost or 0.0 for child in children)
                 spread = node.own_variance + sum(child.variance for child in children)
                 built.append(replace(node, cost=cost, variance=spread, children=children))
+            _put_surplus(node, stock)
             continue
-        if node.once and node.item in paid:
+        repeated = node.once and node.item in paid
+        if repeated or _take_surplus(node, stock):
+            if node.once:
+                paid.add(node.item)
             # 已经付过：成本归零，子树也不必再算（那一份是给这条支路用的）。
             built.append(
                 WholeChoice(
@@ -999,8 +1045,9 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
                     cost=0.0,
                     own_cost=0.0,
                     own_variance=0.0,
-                    once=True,
+                    once=node.once,
                     already_paid=True,
+                    from_surplus=not repeated,
                     tree=True,
                 )
             )
@@ -1009,6 +1056,7 @@ def dedupe_once_costs(root: WholeChoice) -> WholeChoice:
             paid.add(node.item)
         if not node.children:
             built.append(node)
+            _put_surplus(node, stock)
             continue
         stack.append((node, True))
         for child in reversed(node.children):
@@ -1140,7 +1188,7 @@ def branch_choices(
             label=offer.source.segment.label,
             source=offer.source.action.source if offer.source.action else "",
             calls=offer.calls, own_cost=offer.own, own_variance=offer.variance,
-            children=children, tree=True,
+            children=children, tree=True, surplus=offer.surplus,
         )
         cost = _paid_cost(tree, set())
         if src is price.offer.source:
@@ -1199,7 +1247,9 @@ def to_step_tree(choice: WholeChoice, *, depth: int = 32) -> "Step":
         source=choice.source,
         children=children,
         note=(
-            "链上游已付过，这里不再计费"
+            "链上游已付过：同一趟多出来的产出够用，不再做一次"
+            if choice.from_surplus
+            else "链上游已付过，这里不再计费"
             if choice.already_paid
             else (
                 "展开到深度上限，成本已计入"

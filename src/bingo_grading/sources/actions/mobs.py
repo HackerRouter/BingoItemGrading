@@ -11,8 +11,13 @@ from bingo_grading.plan.actions import MODE_ONCE, MODE_PER_USE
 from bingo_grading.sources import constructs as _constructs
 from bingo_grading.sources import index as source_index
 
-from .capabilities import _ensure_access, _ensure_capability
-from .common import DIMENSION_ACCESS, _short, cost_cv
+from .capabilities import (
+    _ensure_access,
+    _ensure_biome_travel,
+    _ensure_capability,
+    access_capability,
+)
+from .common import _short, cost_cv
 from .graph import GraphActions
 
 
@@ -192,21 +197,15 @@ def _biome_mob_weighted(
     # 所以整只耗时是两者的**大者**，不是和。
     cycle = seconds(max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS))
     for biome, weight, total, category in ctx.biome_spawn_weights(mob):
-        found = ctx.biome_search_cost(biome)
-        if found is None:
+        # 路费挂成 `once`：到了群系就一直在那儿等，不是每只都重新走过去。
+        cap = _ensure_biome_travel(ctx, result, once_caps, biome)
+        if cap is None:
             continue
-        travel, dimension = found
         requires: list[Requirement] = list(_smelt_requirement(record, result))
-        access = DIMENSION_ACCESS.get(dimension)
-        if access is not None:
-            resolved = _ensure_access(ctx, result, once_caps, dimension, access)
-            # `None` = 这个能力没有构造可展开（`uncovered` 里已记），此时不挂前置，
-            # 与 `_structure_mob_weighted` 同一口径。
-            if resolved is not None:
-                requires.append(Requirement(resolved, 1.0, MODE_ONCE))
+        requires.append(Requirement(cap, 1.0, MODE_ONCE))
         share = weight / total
         kills = max(1.0, round(1.0 / share, 2))
-        cost = travel.value + kills * cycle
+        cost = kills * cycle
         # 打死 `kills` 只里只有**一只**是目标生物，所以产出是 `per_kill`，
         # 不是 `kills × per_kill`（后者等于假设每只都掉，把单价压低了 1/share 倍）。
         yields = per_kill
@@ -219,7 +218,7 @@ def _biome_mob_weighted(
             label=(
                 f"在 {_short(biome)} 等 {_short(mob)} 刷出来"
                 f"（占 {category or '同类'} 权重 {share * 100:.0f}%，"
-                f"平均打死 {kills:.1f} 只才出 1 只；{travel.detail} + "
+                f"平均打死 {kills:.1f} 只才出 1 只；"
                 f"{kills * max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS):g}s/只"
                 f"（等待与击杀取大者）），"
                 f"这只掉 {per_kill:g} 个"
@@ -348,7 +347,7 @@ def _froglight_drop(
     掉落表里这是 `damage_source_properties(source_entity=frog[,\'variant\'])`；
     没有青蛙时普通击杀不成立。前置用蝌蚪桶（可舀）养一只对应青蛙，成长
     `TADPOLE_GROW_SECONDS` 放一次性 `overhead`；岩浆怪用下界结构的刷怪笼，
-    `mob_spawner` 无限刷只等 25s/只。
+    `mob_spawner` 无限刷，只等 `SPAWNER_SECONDS_PER_MOB`。
     """
     item = record.item
     variant = _FROGLIGHT_FROG_VARIANTS.get(item, "temperate")
@@ -362,7 +361,7 @@ def _froglight_drop(
     ]
     if cap:
         requires.append(Requirement(cap, 1.0, MODE_ONCE))
-    waiting = seconds(max(gamedata.SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
+    waiting = seconds(max(gamedata.SPAWNER_SECONDS_PER_MOB, gamedata.KILL_SECONDS))
     result.emit(
         Action(
             action_id=f"special:{_short(item)}:frog:magma_cube",
@@ -375,7 +374,7 @@ def _froglight_drop(
                 f"带一只 {variant} 变种青蛙到下界岩浆怪旁："
                 f"养蝌蚪 {gamedata.TADPOLE_GROW_SECONDS / 60:g} 分钟，"
                 f"青蛙吃掉一只小岩浆怪掉 1 个 {_short(item)}"
-                f"（等一只岩浆怪 {gamedata.SPAWNER_WAIT_SECONDS:g}s）"
+                f"（等一只岩浆怪 {gamedata.SPAWNER_SECONDS_PER_MOB:.1f}s）"
             ),
             source="mob_drop:damage_source_properties:frog",
         )
@@ -501,21 +500,15 @@ def _bucket_mob_weighted(
     made = 0
     cycle = seconds(gamedata.NATURAL_SPAWN_SECONDS + gamedata.SCOOP_SECONDS)
     for biome, weight, total, category in ctx.biome_spawn_weights(mob):
-        found = ctx.biome_search_cost(biome)
-        if found is None:
+        cap = _ensure_biome_travel(ctx, result, once_caps, biome)
+        if cap is None:
             continue
-        travel, dimension = found
-        requires: list[Requirement] = []
-        access = DIMENSION_ACCESS.get(dimension)
-        if access is not None:
-            resolved = _ensure_access(ctx, result, once_caps, dimension, access)
-            if resolved is not None:
-                requires.append(Requirement(resolved, 1.0, MODE_ONCE))
+        requires: list[Requirement] = [Requirement(cap, 1.0, MODE_ONCE)]
         result.visit("minecraft:bucket", 0)
         requires.append(Requirement("minecraft:bucket", 1.0, MODE_PER_USE))
         share = weight / total
         tries = max(1.0, round(1.0 / share, 2))
-        cost = travel.value + tries * cycle
+        cost = tries * cycle
         result.emit(
             Action(
                 action_id=f"scoop_spawn:{_short(record.item)}:{_short(mob)}:{_short(biome)}",
@@ -524,7 +517,7 @@ def _bucket_mob_weighted(
                 yields={record.item: 1.0},
                 requires=tuple(requires),
                 label=(
-                    f"去 {_short(biome)} 等 {_short(mob)} 刷出来再舀：{travel.detail}，"
+                    f"在 {_short(biome)} 等 {_short(mob)} 刷出来再舀："
                     f"占{category or '同类'}权重 {share * 100:.0f}%"
                     f"（平均等 {tries:.1f} 只 = {tries * gamedata.NATURAL_SPAWN_SECONDS:g}s）"
                     f" + 舀 {tries * gamedata.SCOOP_SECONDS:g}s"
@@ -593,7 +586,7 @@ def _structure_mob(
     """结构里的生物：两种来源，成本模型不同。
 
     - **普通刷怪笼**（`mob_spawner`）：无限刷，在那儿等着就行。
-      单价 = (等一只刷新 + 打死一只) ÷ 每次击杀的掉落数。
+      单价 = max(平均等一只, 打死一只) ÷ 每次击杀的掉落数。
     - **试炼刷怪笼**（`trial_spawner`）：有限批次——每只一轮只刷
       `total_mobs` 只，然后等 30 分钟冷却才能再来一轮。
     - **结构自带**（`entities`，末地城每处 21 只潜影贝）：一趟打完就没了。
@@ -751,15 +744,15 @@ def _structure_mob_placed(
 ) -> int:
     """结构里实测到的生物：刷怪笼或已生成的实体。
 
-    `mob_spawner` 是**无限刷**：找到一处后只要等 200–800 tick（期望 25s）就
-    刷下一只，所以单价只按等待时间摊，不受 `per_start` 限制；`trial_spawner`
+    `mob_spawner` 是**无限刷**：找到一处后每 200–800 tick（期望 25s）刷一批，
+    每批尝试 4 只，所以单价只按等待时间摊，不受 `per_start` 限制；`trial_spawner`
     相反：每只一轮只刷 `total_mobs` 只（默认 6，`spawner_config.jsonl`），
     然后进入 30 分钟冷却，是有上限的批次。
     """
     placed = ctx.structure_mob_sources(mob)
     if not placed:
         return 0
-    waiting = seconds(max(gamedata.SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
+    waiting = seconds(max(gamedata.SPAWNER_SECONDS_PER_MOB, gamedata.KILL_SECONDS))
     trial_waiting = seconds(max(gamedata.TRIAL_SPAWNER_WAIT_SECONDS, gamedata.KILL_SECONDS))
     kinds_by_place: dict[tuple[str, str], set[str]] = {}
     for structure, _per_start, _variant, kind in placed:
@@ -783,6 +776,16 @@ def _structure_mob_placed(
             # 一趟打完：成本是「跑过去 + 把这一处的都打死」，产出是全部掉落。
             # `spawned` 是采集侧从结构定义推出的固定生成量（每座神殿 3 只
             # 远古守卫者），与实测 `entities` 同样的计价口径——都不是无限刷。
+            #
+            # 行程已在 `cost` 里、每趟都付，所以前置只挂「开门」，不挂结构行程：
+            # 再挂一次等于第一趟付两遍。与 `_structure_batches` 同一口径。
+            if cap:
+                requires = _smelt_requirement(record, result)
+                dimension = ctx.structure_dimension(structure)
+                access = access_capability(dimension, structure)
+                if access is not None:
+                    resolved = _ensure_access(ctx, result, once_caps, dimension, access)
+                    requires = (*requires, Requirement(resolved or access, 1.0, MODE_ONCE))
             rounds = max(1.0, per_start)
             cost = travel_cost + seconds(gamedata.KILL_SECONDS) * rounds
             yields = rounds * per_kill
@@ -861,7 +864,8 @@ def _structure_mob_placed(
         cost = waiting / per_kill
         label = (
             f"在 {_short(variant)} 的刷怪笼边刷（mob_spawner，每处 {per_start:.2f} 个）："
-            f"每 {gamedata.SPAWNER_WAIT_SECONDS:g}s 刷一只（击杀并行在里面），"
+            f"每 {gamedata.SPAWNER_WAIT_SECONDS:g}s 刷一批，"
+            f"平均 {gamedata.SPAWNER_SECONDS_PER_MOB:.1f}s 一只（击杀并行在里面），"
             f"每次掉 {per_kill:g} 个"
         )
         action = Action(
@@ -909,11 +913,10 @@ def _structure_mob_weighted(
         requires: tuple[Requirement, ...] = _smelt_requirement(record, result)
         if cap:
             requires = (*requires, Requirement(cap, 1.0, MODE_ONCE))
-        travel = result.bundle.provenance.get(f"travel:{set_id}")
-        travel_cost = travel.value if travel is not None else 0.0
         share = weight / total
         kills = max(1.0, round(1.0 / share, 2))
-        cost = travel_cost + kills * cycle
+        # 行程由上面的 `once` 前置承担：到了就在里面一直等，不随件数重付。
+        cost = kills * cycle
         # 同 `_biome_mob_weighted`：打死 `kills` 只里只有一只是目标生物。
         yields = per_kill
         action = Action(
@@ -925,8 +928,8 @@ def _structure_mob_weighted(
             label=(
                 f"在 {_short(set_id)} 里等刷怪（{_short(mob)} 占 {category or '同类'}"
                 f" 权重的 {share * 100:.0f}%，平均打死 {kills:.2f} 只才出 1 只；"
-                f"行程 {travel_cost:.2f} TU + {kills * gamedata.NATURAL_SPAWN_SECONDS:g}s 等待"
-                f" + {kills * gamedata.KILL_SECONDS:g}s 击杀），"
+                f"{kills * max(gamedata.NATURAL_SPAWN_SECONDS, gamedata.KILL_SECONDS):g}s"
+                f"（等待与击杀取大者）），"
                 f"这只掉 {per_kill:g} 个"
             ),
             source=f"mob_spawn:{mob}",

@@ -33,7 +33,7 @@ ACTIONS_SCHEMA = 1
 # 下列改动要 +1：`sources/actions/*` 的动作生成、`case/context/*` 的取值口径、
 # 全库 targets 的取法（例如把纯配方物品纳入）。只改求解/计价（`plan/*`、
 # `grade.py`）不影响落盘图，不用动。
-BUILD_POLICY = 5  # 1：初始；2：全库 targets 含只有配方的物品；3：烹饪工时/站点；4：来源带 subject；5：剩余族补 subject
+BUILD_POLICY = 6  # 1：初始；2：全库 targets 含只有配方的物品；3：烹饪工时/站点；4：来源带 subject；5：剩余族补 subject；6：刷怪路费改 once、刷怪笼按批计
 
 # 头部里用到的键。写盘与读盘共用，避免两处各写一遍。
 _HEADER_KEYS = (

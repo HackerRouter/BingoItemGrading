@@ -103,7 +103,9 @@ def test_atomic_routes_are_rounded_up(ctx: CaseContext) -> None:
     )
     # **不能**断言「整次 ≥ 均摊」：整次会把同一条路线里重复的 `once` 前置
     # （`capability:the_end_access` 这类）只收一次，均摊口径的宽松递归会收两遍，
-    # 所以整次可能略便宜（实测 elytra 1439 vs 1479）。只要求不出现数量级偏差。
-    assert cost >= solved.plan.cost * 0.9, (
+    # 所以整次可能更便宜。另外均摊按「买 1 颗末影珍珠」选来源再乘 12，会选没有
+    # 固定路费的猪灵交易；整次按 12 颗选，走一趟诡异森林更省（实测 elytra
+    # 1207 vs 1581）。取整本身由上面几条断言守着，这里只要求不出现数量级偏差。
+    assert cost >= solved.plan.cost * 0.5, (
         f"整次 {cost:.2f} 比均摊 {solved.plan.cost:.2f} 低太多，取整可能失效"
     )

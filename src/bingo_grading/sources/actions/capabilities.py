@@ -153,6 +153,48 @@ def _ensure_capability(
 
 
 
+def _ensure_biome_travel(
+    ctx: CaseContext,
+    result: GraphActions,
+    once_caps: set[str],
+    biome: str,
+) -> str | None:
+    """造一个「走到某群系」的 `once` 前置（已造过就复用）。
+
+    群系刷怪是**站在那里反复等**，路费只付一次。写进单次击杀的成本里，
+    打 12 只末影人就会付 12 趟去诡异森林的路费。
+    """
+    cap = f"capability:biome:{biome}"
+    if cap in once_caps:
+        return cap
+    found = ctx.biome_search_cost(biome)
+    if found is None:
+        return None
+    travel, dimension = found
+    requires: tuple[Requirement, ...] = ()
+    access = DIMENSION_ACCESS.get(dimension)
+    if access is not None:
+        # 与 `_ensure_capability` 同一口径：开门建模缺失时仍然挂上前置，
+        # 路线应该因不可达被标出，而不是变便宜。
+        resolved = _ensure_access(ctx, result, once_caps, dimension, access)
+        requires = (Requirement(resolved or access, 1.0, MODE_ONCE),)
+    result.bundle.record(f"travel:biome:{biome}", travel)
+    result.emit(
+        Action(
+            action_id=f"travel:biome:{biome}",
+            item=cap,
+            cost=travel.value,
+            yields={cap: 1.0},
+            requires=requires,
+            label=travel.detail,
+            source=f"travel:biome:{biome}",
+        )
+    )
+    once_caps.add(cap)
+    return cap
+
+
+
 def _search_cost(ctx: CaseContext, structure: str) -> Sourced | None:
     """没有结构间距时的到达代价：挖矿道搜索（体积占比法）。
 

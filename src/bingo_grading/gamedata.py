@@ -149,15 +149,26 @@ PORTAL_BUILD_SECONDS = 3.2
 # 二、等待与节奏
 # =====================================================================
 
-# 刷怪笼每刷一只的周期。`BaseSpawner` 的默认值是 `minSpawnDelay=200`、
+# 刷怪笼每**批**的周期。`BaseSpawner` 的默认值是 `minSpawnDelay=200`、
 # `maxSpawnDelay=800`，两者都是硬编码常量（结构定义不会覆盖它们）；
-# 成功刷出一只后 `spawnDelay = min + random(max - min + 1)`，
+# 一批里只要刷出过一只就重置 `spawnDelay = min + random(max - min)`，
 # 即 200–800 tick 均匀分布，期望 500 tick = **25 秒**。
-#
-# 这是**每只的完整周期**，不要再和击杀时间相加：`spawnDelay` 在刷怪成功
-# 那一刻就重置了，玩家什么时候把这只打死并不影响下一只的出现时间点，
-# 击杀是并行在等待窗口里的。用的人取 `max(这个值, KILL_SECONDS)`。
 SPAWNER_WAIT_SECONDS = 25.0
+
+# 每批尝试刷几只：`BaseSpawner.spawnCount` 的默认值，`serverTick` 里循环这么多次。
+SPAWNER_SPAWN_COUNT = 4.0
+
+# 每次尝试的落点高度是 `y + nextInt(3) - 1`，三层等概率；刷怪笼立在地板上时
+# 最低那层在地板里，`noCollision` 不通过，所以按 2/3 成功计。
+# 没有扣除撞墙、撞刷怪笼本体，也没有实测；同类 6 只的上限在边刷边杀时不触发。
+SPAWNER_VALID_SHARE = 2.0 / 3.0
+
+# 平均每只的周期（约 9.4 秒）。不要再和击杀时间相加：`spawnDelay` 在刷怪成功
+# 那一刻就重置了，玩家什么时候打死这一批并不影响下一批，击杀并行在等待
+# 窗口里。用的人取 `max(这个值, KILL_SECONDS)`。
+SPAWNER_SECONDS_PER_MOB = SPAWNER_WAIT_SECONDS / (
+    SPAWNER_SPAWN_COUNT * SPAWNER_VALID_SHARE
+)
 
 # 试炼刷怪笼（`trial_spawner`）**批内**补怪周期，比传统刷怪笼快一个数量级。
 #
@@ -169,7 +180,7 @@ SPAWNER_WAIT_SECONDS = 25.0
 #
 # **它不是无限刷怪笼**：每只试炼刷怪笼一轮只刷 `total_mobs` 只（默认 6），
 # 刷完 / 打完进 `COOLDOWN`，`target_cooldown_length` 默认 36000 tick = 30 分钟；
-# 冷却结束后才能再来一轮。`mob_spawner` 才是无限刷、只付 25s/只。
+# 冷却结束后才能再来一轮。`mob_spawner` 才是无限刷、只付 `SPAWNER_SECONDS_PER_MOB`。
 #
 # **不要拿 `SPAWNER_WAIT_SECONDS` 给它**：那是 `mob_spawner` 的 200–800 tick。
 TRIAL_SPAWNER_WAIT_SECONDS = 2.0
@@ -624,8 +635,15 @@ UNDERWATER_WATER_SHARE = 0.5
 # 这是 vanilla 的合成规则，不是可调参数。
 FULL_FRAME = 10.0
 
-# 末地传送门要几个末影之眼：框架 12 格，四角不需要。
-END_FRAME_EYES = 12.0
+# 末地传送门框架有几格：12 格，四角不需要。
+END_FRAME_BLOCKS = 12.0
+
+# 生成时每格自带末影之眼的概率：`StrongholdPieces.PortalRoom` 逐格独立判
+# `random.nextFloat() > 0.9F`。
+END_FRAME_PREFILLED_SHARE = 0.1
+
+# 开门平均还要补几个末影之眼（期望 10.8）。
+END_FRAME_EYES = END_FRAME_BLOCKS * (1.0 - END_FRAME_PREFILLED_SHARE)
 
 # 废弃传送门平均还缺几块门框黑曜石：13 个模板解析出来的等权均值
 # （`templates.py` 在每种模板里找最像门框的窗口，缺口 1–7 块）。

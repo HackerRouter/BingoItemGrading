@@ -572,3 +572,51 @@ def test_zero_cost_mixed_expanding_cycle_does_not_overflow() -> None:
     assert choice.cost == pytest.approx(1.0)
 
 
+def _iron_pair(per_golem: float, swap: bool = False):
+    """桶要 3 锭、打火石要 1 锭，两条支路都去杀铁傀儡。"""
+    needs = (Requirement("bucket", 1, MODE_PER_USE), Requirement("lighter", 1, MODE_PER_USE))
+    big, small = (1.0, 3.0) if swap else (3.0, 1.0)
+    return _solved([
+        Action("make", "minecraft:t", 1, {"minecraft:t": 1}, requires=needs),
+        Action("craft:bucket", "bucket", 2, {"bucket": 1},
+               requires=(Requirement("iron", big, MODE_PER_USE),)),
+        Action("craft:lighter", "lighter", 3, {"lighter": 1},
+               requires=(Requirement("iron", small, MODE_PER_USE),)),
+        Action("kill:iron:golem", "iron", 40, {"iron": per_golem}),
+    ])
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_batch_leftover_is_shared_across_branches(swap: bool) -> None:
+    """一只铁傀儡给 4 锭，桶 3 + 打火石 1 正好用完，只付一次（S6）。"""
+    aset, solved = _iron_pair(4.0, swap)
+    c = whole_choice(aset, solved.curves, "minecraft:t", 1.0, want_children=True)
+    assert c.cost == pytest.approx(1 + 2 + 3 + 40)
+    irons = [branch.children[0] for branch in c.children]
+    assert [n.cost for n in irons] == [40, 0]
+    assert [n.from_surplus for n in irons] == [False, True]
+    # 图上的算式仍然成立：每个节点 = 本动作 + Σ前置。
+    assert c.cost == c.own_cost + sum(b.cost for b in c.children)
+    assert whole_choices(aset, solved.curves, "minecraft:t", 1.0)[0].cost == c.cost
+    assert grade.best_bundle(aset, solved.curves, {"minecraft:t": 1}).cost == c.cost
+
+
+def test_leftover_too_small_is_not_partially_credited() -> None:
+    """余量不够整份需求时照常再做一次，不做部分抵扣。"""
+    aset, solved = _iron_pair(3.0)
+    c = whole_choice(aset, solved.curves, "minecraft:t", 1.0)
+    assert c.cost == pytest.approx(1 + 2 + 3 + 40 + 40)
+
+
+def test_action_cannot_consume_its_own_leftover() -> None:
+    """余量在动作做完之后才放出：种出 3 个的那次播种，种子不能来自它自己。"""
+    aset, solved = _solved([
+        Action("plant:big", "minecraft:t", 1, {"minecraft:t": 9},
+               requires=(Requirement("seed", 1, MODE_PER_USE),)),
+        Action("craft:seed", "seed", 0, {"seed": 1},
+               requires=(Requirement("minecraft:t", 2, MODE_PER_USE),)),
+        Action("loot:first", "minecraft:t", 50, {"minecraft:t": 2}),
+    ])
+    c = whole_choice(aset, solved.curves, "minecraft:t", 9.0)
+    assert c.action_id == "plant:big"
+    assert c.cost == pytest.approx(1 + 50)

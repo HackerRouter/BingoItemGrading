@@ -215,7 +215,7 @@ ACTION_KINDS: tuple[ActionKind, ...] = (
     ActionKind(
         "spawner",
         True,
-        "刷怪笼等一只怪刷出来再杀，一次一只。",
+        "刷怪笼刷出一批（平均不到 3 只）再杀，成本按只摊，计次按只取整。",
     ),
     ActionKind(
         "haunt",

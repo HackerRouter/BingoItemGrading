@@ -454,11 +454,11 @@ SNIFFER_CONSTRUCTS: tuple[Construct, ...] = (
     ),
 )
 
-# 末地传送门：要塞里的 12 格框架 + 12 个末影之眼。
+# 末地传送门：要塞里的 12 格框架，每格 10% 自带末影之眼，平均还要补 10.8 个。
 #
 # 末影之眼本身是「末影珍珠 + 烈焰粉」，而烈焰粉只能从下界拿——所以去末地
 # 必然先过下界。这条依赖链不是谁写死的，是构造表递归出来的：
-#   the_end_access ← ender_eye ×12 + strongholds
+#   the_end_access ← ender_eye ×10.8 + strongholds
 #   ender_eye      ← ender_pearl + blaze_powder
 #   blaze_powder   ← blaze_rod ← 下界要塞刷怪笼
 ENDER_EYE = "minecraft:ender_eye"
@@ -483,7 +483,10 @@ END_CONSTRUCTS: tuple[Construct, ...] = (
         amount=1.0,
         inputs=((STRONGHOLD, 1.0), (ENDER_EYE, END_FRAME_EYES)),
         seconds=PORTAL_BUILD_SECONDS,
-        label="在要塞的传送门框架上嵌满 12 个末影之眼、跳进去",
+        label=(
+            f"在要塞的传送门框架上补满末影之眼（{gamedata.END_FRAME_BLOCKS:g} 格，"
+            f"平均还缺 {END_FRAME_EYES:g} 个）、跳进去"
+        ),
         source="game_rule",
     ),
     # 杀龙：摆 4 个水晶复活、清掉柱上水晶、把末影龙打死。**不含**捡蛋。
